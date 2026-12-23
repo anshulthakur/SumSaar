@@ -19,6 +19,7 @@ export default function NavbarBar({
   setSearchQuery,
   onOpenPrefs,
   bookmarkedCount,
+  apiConnected = false,
 }) {
   const [showMobileMenu, setShowMobileMenu] = useState(false);
 
@@ -46,8 +47,12 @@ export default function NavbarBar({
             <i className="bi bi-layers-half" />
           </span>
           <span>SumSaar</span>
-          <Badge bg="secondary" className="fw-normal d-none d-sm-inline" style={{ fontSize: '0.68rem' }}>
-            MOCK UI
+          <Badge
+            bg={apiConnected ? 'success' : 'secondary'}
+            className="fw-normal d-none d-sm-inline"
+            style={{ fontSize: '0.68rem' }}
+          >
+            {apiConnected ? 'LIVE' : 'MOCK UI'}
           </Badge>
         </Navbar.Brand>
 

@@ -1,17 +1,34 @@
 import { useEffect, useState } from 'react';
 import { Badge, Button, Container, Form, ListGroup, Modal } from 'react-bootstrap';
+import { api } from './api/client';
 import ArticleDetail from './components/ArticleDetail';
 import NavbarBar from './components/NavbarBar';
 import OpsConsole from './components/OpsConsole';
 import ReaderFeed from './components/ReaderFeed';
-import { ALL_TOPICS, MOCK_FEEDS, MOCK_STORIES } from './data/mockData';
+import { ALL_TOPICS, MOCK_FEEDS, MOCK_STORIES, MOCK_UNCLUSTERED_ARTICLES } from './data/mockData';
+
+function parseRoute(pathname) {
+  const parts = pathname.replace(/^\/+|\/+$/g, '').split('/').filter(Boolean);
+  if (parts[0] === 'articles' && parts[1]) {
+    return { mode: 'reader', storyId: Number(parts[1]) || null, opsTab: 'overview' };
+  }
+  if (parts[0] === 'ops') {
+    return { mode: 'ops', storyId: null, opsTab: parts[1] || 'overview' };
+  }
+  return { mode: 'reader', storyId: null, opsTab: 'overview' };
+}
 
 export default function App() {
-  const [theme, setTheme] = useState('dark');
-  const [activeMode, setActiveMode] = useState('reader');
+  const initialRoute = parseRoute(typeof window !== 'undefined' ? window.location.pathname : '/');
+  const [theme, setTheme] = useState(
+    () => (typeof window !== 'undefined' && localStorage.getItem('sumsaar-theme')) || 'light'
+  );
+  const [activeMode, setActiveMode] = useState(initialRoute.mode);
+  const [opsTab, setOpsTab] = useState(initialRoute.opsTab);
   const [stories, setStories] = useState(MOCK_STORIES);
   const [feeds, setFeeds] = useState(MOCK_FEEDS);
-  const [selectedStoryId, setSelectedStoryId] = useState(null);
+  const [unclustered, setUnclustered] = useState(MOCK_UNCLUSTERED_ARTICLES);
+  const [selectedStoryId, setSelectedStoryId] = useState(initialRoute.storyId);
 
   const [selectedTopic, setSelectedTopic] = useState('All');
   const [statusFilter, setStatusFilter] = useState('all');
@@ -21,11 +38,131 @@ export default function App() {
   const [followedTopics, setFollowedTopics] = useState(['AI & Tech', 'Infrastructure']);
   const [excludedTopics, setExcludedTopics] = useState([]);
   const [showPrefs, setShowPrefs] = useState(false);
+  const [apiConnected, setApiConnected] = useState(false);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
     document.documentElement.setAttribute('data-bs-theme', theme);
+    localStorage.setItem('sumsaar-theme', theme);
   }, [theme]);
+
+  const navigate = (path) => {
+    if (window.location.pathname !== path) {
+      window.history.pushState({}, '', path);
+    }
+    const next = parseRoute(path);
+    setActiveMode(next.mode);
+    setSelectedStoryId(next.storyId);
+    setOpsTab(next.opsTab);
+  };
+
+  useEffect(() => {
+    const onPopState = () => {
+      const next = parseRoute(window.location.pathname);
+      setActiveMode(next.mode);
+      setSelectedStoryId(next.storyId);
+      setOpsTab(next.opsTab);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        await api.health();
+        if (!active) return;
+        setApiConnected(true);
+        const [articlesRes, sourcesRes, rawRes] = await Promise.all([
+          api.getArticles(),
+          api.getSources(),
+          fetch(
+            `${
+              import.meta.env.VITE_API_BASE_URL ||
+              `http://${window.location.hostname}:8010/api`
+            }/raw-articles/`
+          ).then((r) => (r.ok ? r.json() : [])),
+        ]);
+        if (!active) return;
+        if (Array.isArray(articlesRes)) {
+          setStories(
+            articlesRes.map((a) => ({
+              id: a.id,
+              cluster_id: a.cluster_id,
+              headline: a.headline,
+              summary: (a.content || '').slice(0, 180),
+              topics: ['General'],
+              status: a.status || 'developing',
+              updated_at: new Date(a.updated_at).toLocaleString(),
+              read_time: '3 min read',
+              likes: 0,
+              bookmarked: false,
+              following: false,
+              rrf_score: a.rrf_score || 0,
+              paragraphs: (a.content || '').split('\n\n').filter(Boolean),
+              facts_timeline: a.facts_timeline || [],
+              sources: (a.sources || []).map((url, idx) => ({
+                id: idx + 1,
+                raw_article_id: idx + 1,
+                source_type: 'rss',
+                outlet: url.split('/')[2] || 'Source',
+                title: url,
+                url,
+                published_at: '',
+                fetched_at: '',
+                l2_similarity: 0.85,
+                ner_entities: [],
+                cached_text: '',
+              })),
+            }))
+          );
+        }
+        if (Array.isArray(sourcesRes)) {
+          setFeeds(
+            sourcesRes.map((s) => ({
+              id: s.id,
+              name: s.name,
+              source_type: s.source_type,
+              url: s.url,
+              status: s.is_blacklisted ? 'blacklisted' : s.is_active ? 'active' : 'paused',
+              health: s.is_blacklisted ? 'failing' : 'healthy',
+              last_fetch: s.last_watermark ? new Date(s.last_watermark).toLocaleString() : 'Never',
+              avg_latency_ms: 0,
+              items_24h: 0,
+              failures: 0,
+              stage_counts: { fetch_ok: 0, fetch_err: 0, staged_ok: 0, extract_drop: 0, dup_drop: 0, playwright_fallback: 0, clustered: 0, llm_err: 0 },
+              error_breakdown: [],
+              last_error: null,
+              recent_events: [],
+            }))
+          );
+        }
+        if (Array.isArray(rawRes)) {
+          setUnclustered(
+            rawRes.map((r) => ({
+              id: r.id,
+              raw_article_id: r.id,
+              source_type: r.source_type || 'rss',
+              outlet: r.url?.split('/')[2] || 'Source',
+              title: r.title || r.url,
+              url: r.url,
+              published_at: new Date(r.fetched_at).toLocaleString(),
+              fetched_at: new Date(r.fetched_at).toLocaleString(),
+              l2_similarity: 0,
+              ner_entities: [],
+              cached_text: '',
+            }))
+          );
+        }
+      } catch {
+        if (active) setApiConnected(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const toggleTheme = () => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
 
@@ -61,6 +198,61 @@ export default function App() {
     );
   };
 
+  const handleAddSource = (newFeed) => {
+    setFeeds((prev) => [
+      {
+        id: Date.now(),
+        ...newFeed,
+        status: 'active',
+        health: 'healthy',
+        last_fetch: 'Never',
+        avg_latency_ms: 0,
+        items_24h: 0,
+        failures: 0,
+        stage_counts: { fetch_ok: 0, fetch_err: 0, staged_ok: 0, extract_drop: 0, dup_drop: 0, playwright_fallback: 0, clustered: 0, llm_err: 0 },
+        error_breakdown: [],
+        last_error: null,
+        recent_events: [],
+      },
+      ...prev,
+    ]);
+  };
+
+  const handleAddArticleToCluster = (clusterId, rawArticle) => {
+    setStories((prev) =>
+      prev.map((s) =>
+        s.cluster_id === clusterId
+          ? {
+              ...s,
+              sources: [
+                ...s.sources,
+                { ...rawArticle, id: s.sources.length + 1 },
+              ],
+            }
+          : s
+      )
+    );
+    setUnclustered((prev) => prev.filter((item) => item.raw_article_id !== rawArticle.raw_article_id));
+  };
+
+  const handleRemoveArticleFromCluster = (clusterId, rawArticleId) => {
+    let removedItem = null;
+    setStories((prev) =>
+      prev.map((s) => {
+        if (s.cluster_id !== clusterId) return s;
+        const target = s.sources.find((src) => src.raw_article_id === rawArticleId);
+        if (target) removedItem = target;
+        return {
+          ...s,
+          sources: s.sources.filter((src) => src.raw_article_id !== rawArticleId),
+        };
+      })
+    );
+    if (removedItem) {
+      setUnclustered((prev) => [removedItem, ...prev]);
+    }
+  };
+
   const toggleTopicList = (topic, list, setList, otherList, setOtherList) => {
     if (list.includes(topic)) {
       setList(list.filter((t) => t !== topic));
@@ -80,8 +272,7 @@ export default function App() {
       <NavbarBar
         activeMode={activeMode}
         setActiveMode={(mode) => {
-          setActiveMode(mode);
-          setSelectedStoryId(null);
+          navigate(mode === 'ops' ? `/ops/${opsTab}` : '/');
         }}
         theme={theme}
         toggleTheme={toggleTheme}
@@ -89,6 +280,7 @@ export default function App() {
         setSearchQuery={setSearchQuery}
         onOpenPrefs={() => setShowPrefs(true)}
         bookmarkedCount={bookmarkedStories.length}
+        apiConnected={apiConnected}
       />
 
       <Container fluid="xl" className="py-4 flex-grow-1">
@@ -96,7 +288,7 @@ export default function App() {
           selectedStory ? (
             <ArticleDetail
               story={selectedStory}
-              onBack={() => setSelectedStoryId(null)}
+              onBack={() => navigate('/')}
               onToggleLike={handleToggleLike}
               onToggleBookmark={handleToggleBookmark}
               onToggleFollowStory={handleToggleFollowStory}
@@ -113,7 +305,7 @@ export default function App() {
               searchQuery={searchQuery}
               followedTopics={followedTopics}
               excludedTopics={excludedTopics}
-              onSelectStory={(s) => setSelectedStoryId(s.id)}
+              onSelectStory={(s) => navigate(`/articles/${s.id}`)}
               onToggleLike={handleToggleLike}
               onToggleBookmark={handleToggleBookmark}
               onToggleFollowStory={handleToggleFollowStory}
@@ -123,9 +315,45 @@ export default function App() {
           <OpsConsole
             stories={stories}
             feeds={feeds}
-            onToggleFeedStatus={handleToggleFeedStatus}
-            onTriggerFeedFetch={handleTriggerFeedFetch}
-            onUpdateClusterStatus={handleUpdateClusterStatus}
+            unclustered={unclustered}
+            apiConnected={apiConnected}
+            activeTab={opsTab}
+            onSelectTab={(tab) => navigate(`/ops/${tab}`)}
+            onToggleFeedStatus={(feedId, newStatus) => {
+              handleToggleFeedStatus(feedId, newStatus);
+              if (apiConnected) {
+                api
+                  .updateSource(feedId, {
+                    is_active: newStatus === 'active',
+                    is_blacklisted: newStatus === 'blacklisted',
+                  })
+                  .catch(() => {});
+              }
+            }}
+            onTriggerFeedFetch={(feedId) => {
+              handleTriggerFeedFetch(feedId);
+              if (apiConnected) api.fetchSource(feedId).catch(() => {});
+            }}
+            onAddSource={(newFeed) => {
+              handleAddSource(newFeed);
+              if (apiConnected) api.createSource(newFeed).catch(() => {});
+            }}
+            onUpdateClusterStatus={(clusterId, newStatus) => {
+              handleUpdateClusterStatus(clusterId, newStatus);
+              if (apiConnected) api.clusterAction(clusterId, newStatus).catch(() => {});
+            }}
+            onAddArticleToCluster={(clusterId, rawArticle) => {
+              handleAddArticleToCluster(clusterId, rawArticle);
+              if (apiConnected) {
+                api.clusterItemOp(clusterId, rawArticle.raw_article_id, 'add').catch(() => {});
+              }
+            }}
+            onRemoveArticleFromCluster={(clusterId, rawArticleId) => {
+              handleRemoveArticleFromCluster(clusterId, rawArticleId);
+              if (apiConnected) {
+                api.clusterItemOp(clusterId, rawArticleId, 'remove').catch(() => {});
+              }
+            }}
           />
         )}
       </Container>
@@ -200,8 +428,7 @@ export default function App() {
                     <span
                       className="small sumsaar-clickable"
                       onClick={() => {
-                        setActiveMode('reader');
-                        setSelectedStoryId(b.id);
+                        navigate(`/articles/${b.id}`);
                         setShowPrefs(false);
                       }}
                     >

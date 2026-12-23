@@ -3,7 +3,7 @@
 **IMPORTANT RULES**
 - Always create and update a `steps.md` file in the docs folder to lay out the plan of action stepwise and keep updating each step once it is done. This will serve as a cross-chat and cross-system state.
 - Always club your actions into batch requests to avoid making too many calls to the LLM servers and exhaust the rate limit.
-- In case you want to write and execute tests to verify functionality, always do so within the virtual environment provided in the venv folder.
+- All tests and verification commands must be executed inside Docker containers (e.g., `docker compose -f docker/docker-compose.yml run --rm ...`), not on the host `venv/`.
 
 ## Rules to abide by
 
@@ -32,10 +32,13 @@
 * Backend is written in Django and Django REST framework. Extend features already provided in these frameworks rather than creating cheap implementatons.
 * Leverage class-based views, serializers, decorators, dependency injection and middlewares as much as possible instead of repeating code blocks.
 * For python, put imports on the top of the file instead of importing at the place of first use.
+* Prefer splitting the module into smaller files instead of a large monolithic file with separation of concerns.
 
 ### Frontend
 * Frontend uses React framework, and Bootstrap 5 for styling. Use Bootstrap react components extensively instead of relying on hard coding CSS classes.
 * Reserve use of explicit css classes and overrides where conventional component based approach does not work.
+* Avoid large monolithic code and bloat, create reusable components and follow best industry practices.
+* **Destructive Action Confirmation:** Every destructive or high-impact UI operation (e.g., removing an item from a cluster, deleting/blacklisting a source, splitting/archiving a cluster) **must** require an explicit confirmation modal before executing.
 
 
 ## 1. Objective
@@ -46,24 +49,26 @@ The goal of **SumSaar** is to build a news aggregation pipeline that:
 4.  Provides a simple web interface to browse and read these consolidated stories.
 
 ## 2. Repository Structure
-- **`sumsaar/`**: Contains the main application code (scrapers, Pydantic models, similarity logic).
-- **`dags/`**: Contains Apache Airflow DAGs for automation and pipelining.
-- **`docker/`**: Contains Docker artifacts, including `docker-compose.yml` and `Dockerfile`s.
-- **`docs/`**: Contains documentation, ideas, and conversation history.
+- **`sumsaar/`**: Main application code (RSS/social scrapers, crawler, clustering/synthesis pipeline).
+  - **`sumsaar/webserver/`**: Django + DRF backend (`chitrapat/` modularized into `models/`, `serializers/`, `views/`, `tasks.py`, `urls.py`).
+  - **`sumsaar/frontend/`**: Responsive React + Bootstrap 5 SPA (Reader UI + Operations Console).
+- **`docker/`**: Docker artifacts (`docker-compose.yml`, `Django_Dockerfile`, `Celery_Dockerfile`, `requirements.txt`).
+- **`docs/`**: Documentation, plans (`docs/plan/`), and stepwise progress tracker (`docs/steps.md`).
 
 ## 3. Technical Stack
-- **Language**: Python.
-- **Orchestration**: Apache Airflow (configured with CeleryExecutor, Redis, and Postgres).
-- **Frontend**: Streamlit (running as a service in Docker).
-- **Data Ingestion**: `newspaper4k` integrated with Playwright (headless browsing) to handle JavaScript-heavy sites. Also interfaces with a `crawl4ai` Docker container to fetch content as Markdown.
-- **LLM Integration**: Uses the `openai` library (replacing direct `ollama` usage) to support both local and paid cloud-based models.
-- **Agents**: Combines custom-written AI agents with the `smolagents` library for refining summarization.
-- **Data Validation**: Pydantic models used to constrain and validate JSON data structures.
+- **Language**: Python (backend/pipeline) & JavaScript/React (frontend).
+- **Backend & Database**: Django + Django REST Framework (DRF) + unified PostgreSQL 18 with `pgvector` (`HnswIndex` + GIN `SearchVectorField`).
+- **Orchestration**: Celery + Redis + `django-celery-beat` with isolated `ingestion` and `llm` (`concurrency=1`) queues.
+- **Frontend**: Responsive React + Bootstrap 5 SPA (Vite) for desktop & mobile browsers.
+- **Data Ingestion**: `trafilatura` (primary) with Playwright fallback (`scrape_with_playwright`) for JS-heavy sites; supports `rss`, `reddit`, `twitter`, and `web` sources, plus cold archival of configurable >N-day `RawArticle` payloads.
+- **Embeddings & Verification**: CPU-offloaded FastEmbed ONNX (`BAAI/bge-small-en-v1.5`, `BAAI/bge-reranker-base`) + `spaCy` NER (`en_core_web_sm`) (reserving 8 GB VRAM exclusively for the LLM).
+- **LLM Integration**: Uses the `openai` SDK against any OpenAI-compatible backend (defaulting to Ollama at `http://192.168.111.150:11434/v1` with `qwen3.5:4b`, reasoning low/off, `num_ctx=8192`, and optional per-role overrides).
+- **Data Validation**: Pydantic models + OpenAI structured JSON schema outputs.
 
 ## 4. Key Algorithms & Decisions
 - **Similarity Detection**:
-    - **Current Approach**: Latent Semantic Analysis (LSA). It has proven faster and more effective for this specific use case than LDA or pure LLM-based pairwise comparisons.
-    - **Discarded Approaches**: Latent Dirichlet Allocation (LDA) resulted in too many false groupings.
+    - **Current Approach**: Two-stage semantic clustering — CPU FastEmbed (`BAAI/bge-small-en-v1.5`, 384-dim) + `pgvector` HNSW cosine search (`>= 0.80` / `CosineDistance < 0.20`, tiered `breaking` 48–72h vs `long_running` multi-month) followed by CPU cross-encoder (`BAAI/bge-reranker-base`) + `spaCy` NER entity verification (`ClusterEntity`).
+    - **Discarded Approaches**: Latent Dirichlet Allocation (LDA) resulted in too many false groupings; Latent Semantic Analysis (LSA) was superseded by dense `pgvector` embeddings.
 - **Consolidation**:
     - Uses LLMs to rewrite the set of related articles into a single piece.
     - **Challenges**:

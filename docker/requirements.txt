@@ -8,7 +8,6 @@ scikit-learn
 gensim
 scipy
 pandas
-newspaper4k
 lxml-html-clean
 playwright
 seaborn
@@ -26,4 +25,3 @@ markdown
 pgvector
 trafilatura
 fastembed
-sentence-transformers

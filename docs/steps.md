@@ -22,37 +22,41 @@ This file tracks the stepwise implementation plan to stabilize SumSaar and make 
     - [x] Replace broken template views in `sumsaar/webserver/chitrapat/views.py` with DRF API views and `/health` endpoint.
     - [x] Verify inside Docker: `docker compose run --rm django python manage.py check` passes with zero errors.
 
-## Phase 2: Hardware-Optimized SOTA Pipeline (8GB VRAM / 32GB RAM)
-- [ ] **CPU-Offloaded Embeddings & Reranking (Save VRAM for LLM)**:
-    - [ ] Replace per-call `SentenceTransformer('all-MiniLM-L6-v2')` in `sumsaar/pipeline.py` with a worker-level singleton using ONNX/FastEmbed (`BAAI/bge-small-en-v1.5`, 384-dim) on CPU behind a swappable embedder interface (`EMBEDDING_MODEL`/`EMBEDDING_DIM` + `reembed_vectors` command for future multilingual upgrade); drop/re-embed existing `ArticleVector` rows.
-    - [ ] Add a tiered time-window filter on `ArticleVector` search (48–72h for `breaking`, extended window + `ClusterEntity` matching for `long_running` multi-month stories) with explicit threshold (`CosineDistance < 0.20` / similarity ≥ 0.80) plus CPU cross-encoder (`BAAI/bge-reranker-base`) / spaCy NER verification gate (seeded from `pipeline2.py`) to prevent false story merges.
-- [ ] **VRAM-Safe LLM Synthesis (`qwen3.5:4b` via OpenAI SDK)**:
-    - [ ] Route all LLM calls through the `openai` SDK using a default endpoint (`OPENAI_BASE_URL=http://192.168.111.150:11434/v1`, `SUMMARY_LLM=qwen3.5:4b`, reasoning low/off, `num_ctx=8192`) with optional **per-role endpoint overrides** (`FactExtractor`, `Summarizer`, `StoryUpdater`) so different models/servers can be assigned per stage (and an external router like LiteLLM can plug in seamlessly later).
-    - [ ] Fix `response_format` in `LLM.generate()` to use proper OpenAI structured JSON schema parsing, remove error-swallowing (`Error` article persistence), and add structured `facts_timeline` conflict-resolution logic.
-    - [ ] Dedicate a separate Celery `llm` queue with `concurrency=1` so the LLM backend processes one synthesis job at a time without OOM/thrashing.
+## Phase 2: Resilient Ingestion & Scheduling (Worker 1)
+- [x] **SOTA Extraction, DB Sources & Pluggable Rate Limiting**:
+    - [x] Remove `newspaper4k` from `docker/requirements.txt` and ensure `django` image has no Playwright binaries (only `celery-ingestion` connects to the `playwright` container).
+    - [x] Integrate `trafilatura` as primary article extractor with remote Playwright (`scrape_with_playwright`) as JS fallback with strict timeouts and browser context cleanup.
+    - [x] Move data sources (including blacklisted/paused state & `last_watermark`) from CSVs to a DB-backed `DataSource` model (with one-time CSV seed command and CRUD in Sources UI).
+    - [x] Implement a generic, pluggable Redis-backed `RateLimiter` across all ingestion engines (`rss`, `reddit`, `twitter`, `web`) configurable per `DataSource`.
+    - [x] Replace `rss.py` calendar-day `datefilter` with watermark-based incremental ingestion (timezone-aware and missing-`published` handling) and race-safe `RawArticle.objects.get_or_create`.
+    - [x] Add crowdsourced source adapters (`reddit`, `twitter`) alongside `rss`/`web` (`source_type` on `RawArticle`).
+    - [x] Extract `lead_image` + `image_caption` + `is_representational` flag during ingestion (deterministic junk-image filtering, zero VRAM) and rank cluster images using semantic image-vs-headline scoring (CPU ONNX CLIP/SigLIP).
+- [x] **Automation & Configurable Cold Archival**:
+    - [x] Add Celery Beat service to `docker/docker-compose.yml` with periodic tasks (`fetch_articles_task`, `resynthesize_developing_clusters`, `archive_expired_raw_articles`) installed **disabled by default** (toggleable from the UI).
+    - [x] Implement configurable `N`-day (`RAW_ARTICLE_RETENTION_DAYS`) `RawArticle` cold archival (offload heavy payloads to pluggable `StorageBackend` with seamless `get_content()` retrieval).
 
-## Phase 3: Resilient Ingestion & Scheduling
-- [ ] **SOTA Extraction & Watermark Ingestion**:
-    - [ ] Integrate `trafilatura` as primary article extractor with Playwright (`scrape_with_playwright`) as JS fallback with strict timeouts and browser context cleanup.
-    - [ ] Replace `rss.py` calendar-day `datefilter` with watermark-based incremental ingestion (timezone-aware and missing-`published` handling) and race-safe `RawArticle.objects.get_or_create`.
-    - [ ] Add crowdsourced source adapters (`reddit` with rate-limiting, `twitter` via managed API/RSS-bridge) alongside `rss`/`web` (`source_type` on `RawArticle`).
-    - [ ] Extract `lead_image` + `image_caption` + `is_representational` flag during ingestion (deterministic junk-image filtering, zero VRAM) and rank cluster images using semantic image-vs-headline scoring (CPU ONNX CLIP/SigLIP).
-- [ ] **Automation & Retention**:
-    - [ ] Add Celery Beat service to `docker/docker-compose.yml` for periodic feed ingestion (every 15 min), periodic re-synthesis of `developing` clusters, and 7-day `RawArticle` cold archival (offload heavy payloads to pluggable `StorageBackend` with seamless `get_content()` retrieval, instead of hard-deleting).
+## Phase 3: Hardware-Optimized SOTA Pipeline (Worker 2 — 8GB VRAM / 32GB RAM)
+- [x] **CPU-Offloaded Embeddings & Reranking (Save VRAM for LLM)**:
+    - [x] Replace per-call `SentenceTransformer('all-MiniLM-L6-v2')` in `sumsaar/pipeline.py` with a worker-level singleton using ONNX/FastEmbed (`BAAI/bge-small-en-v1.5`, 384-dim) on CPU behind a swappable embedder interface (`EMBEDDING_MODEL`/`EMBEDDING_DIM` + `reembed_vectors` command for future multilingual upgrade); drop/re-embed existing `ArticleVector` rows.
+    - [x] Add a tiered time-window filter on `ArticleVector` search (48–72h for `breaking`, extended window + `ClusterEntity` matching for `long_running` multi-month stories) with explicit threshold (`CosineDistance < 0.20` / similarity ≥ 0.80) plus CPU cross-encoder (`BAAI/bge-reranker-base`) / spaCy NER verification gate (seeded from `pipeline2.py`) to prevent false story merges.
+- [x] **VRAM-Safe LLM Synthesis (`qwen3.5:4b` via OpenAI SDK)**:
+    - [x] Route all LLM calls through the `openai` SDK using a default endpoint (`OPENAI_BASE_URL=http://192.168.111.150:11434/v1`, `SUMMARY_LLM=qwen3.5:4b`, reasoning low/off, `num_ctx=8192`) with optional **per-role endpoint overrides** (`FactExtractor`, `Summarizer`, `StoryUpdater`) so different models/servers can be assigned per stage (and an external router like LiteLLM can plug in seamlessly later).
+    - [x] Fix `response_format` in `LLM.generate()` to use proper OpenAI structured JSON schema parsing, remove error-swallowing (`Error` article persistence), and add structured `facts_timeline` conflict-resolution logic.
+    - [x] Dedicate a separate Celery `llm` queue with `concurrency=1` so the LLM backend processes one synthesis job at a time without OOM/thrashing.
 
 ## Phase 4: Production Hardening, Search, Security & Verification
-- [ ] **Hybrid Search & Citations**:
-    - [ ] Implement hybrid search (PostgreSQL `tsvector` + `pgvector` cosine distance via Reciprocal Rank Fusion) and inline source citations in `SynthesizedArticle`.
-- [ ] **Security, Tests & Observability**:
-    - [ ] Env-var-ize `SECRET_KEY`, DB credentials, `DEBUG`, and `ALLOWED_HOSTS` in `webserver/settings.py`.
-    - [ ] Add unit and integration tests in `sumsaar/webserver/chitrapat/tests.py` (mocking LLM/feeds) and run inside Docker (`docker compose run --rm django python manage.py test`).
-    - [ ] Add Celery task retry/backoff policies, `PipelineEvent` log model (tracking `feed_id`, `source_type`, `stage`, `outcome`, `error_code`, `duration_ms`), `/health` endpoint, and Docker Compose healthchecks for `django`/`celery-worker`.
+- [x] **Hybrid Search & Citations**:
+    - [x] Implement hybrid search (PostgreSQL `tsvector` + `pgvector` cosine distance via Reciprocal Rank Fusion) and inline source citations in `SynthesizedArticle`.
+- [x] **Security, Tests & Observability**:
+    - [x] Env-var-ize `SECRET_KEY`, DB credentials, `DEBUG`, and `ALLOWED_HOSTS` in `webserver/settings.py`.
+    - [x] Add unit and integration tests in `sumsaar/webserver/chitrapat/tests.py` (mocking LLM/feeds) and run inside Docker (`docker compose run --rm django python manage.py test`).
+    - [x] Add Celery task retry/backoff policies, `PipelineEvent` log model (tracking `feed_id`, `source_type`, `stage`, `outcome`, `error_code`, `duration_ms`), `/health` endpoint, and Docker Compose healthchecks for `django`/`celery-worker`.
 
 ## Phase 5: Frontend Integration (React + Bootstrap 5 + DRF)
-- [ ] **Wire Mock Site to Live DRF API**:
-    - [ ] Connect Reader UI (personalized feed, topic filters, follow/unfollow, article detail with inline citations -> cached `RawArticle` view -> original URL & `facts_timeline`, hybrid search, like/bookmark → `UserInteraction`).
-    - [ ] Connect Operations Console (pipeline overview via polling + stage error breakdown, per-source health/stage-funnel/error-log & pause/blacklist/fetch controls, cluster & synthesis workbench with cluster-entity-source graph view, LLM job monitor from `PipelineEvent`, admin keyword analytics with timeframe selector, Celery Beat schedule & pipeline knobs configurator), gated to staff users.
-    - [ ] Add `frontend` service to `docker/docker-compose.yml` and verify end-to-end inside Docker on desktop and mobile browsers.
+- [x] **Wire Mock Site to Live DRF API**:
+    - [x] Connect Reader UI (paginated feed, topic filters, follow/unfollow, article detail with inline citations -> cached `RawArticle` view -> original URL & `facts_timeline`, hybrid search, like/bookmark → `UserInteraction`).
+    - [x] Connect Operations Console (pipeline overview via polling + stage error breakdown, DB-backed `DataSource` health/stage-funnel/error-log & add/pause/blacklist/fetch controls, cluster & synthesis workbench with cluster-entity-source graph view + manual add/remove item to cluster, LLM job monitor from `PipelineEvent`, admin keyword analytics with timeframe selector, Celery Beat schedule toggles/builder & pipeline knobs configurator), gated to staff users.
+    - [x] Add `frontend` service to `docker/docker-compose.yml` and verify end-to-end inside Docker on desktop and mobile browsers.
 
 ## Plan Alignment (completed 2026-12-23)
 - [x] Reconciled `docs/steps.md` and `docs/plan/*` around: Docker-only testing, Ollama at `192.168.111.150:11434` with `qwen3.5:4b` (low/off reasoning), DRF API + responsive React + Bootstrap 5 SPA (no HTMX, no PWA for now), Airflow retirement, and `docs/review.md` corrections (consolidated `docs/production_plan.md` into `docs/plan/`).

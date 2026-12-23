@@ -4,34 +4,35 @@ Phase 2 (Ingestion Worker — `ingestion` queue) focuses on fetching raw article
 
 ### Step 1: Environment & Dependency Setup
 
-* Include `trafilatura`, `playwright`, `feedparser`, and `newspaper4k` in `docker/requirements.txt`.
-* Ensure Playwright browser binaries are installed in the Celery/Django Docker image.
+* Include `trafilatura`, `playwright` (client only, connecting to the dedicated `playwright` container via `PLAYWRIGHT_WS_ENDPOINT`), and `feedparser` in the ingestion/celery image.
+* **No `newspaper4k`:** `trafilatura` + Playwright fallback replace `newspaper4k` completely.
+* **No Playwright binaries in `django`:** The `django` API image stays lean; only `celery-ingestion` connects to the `playwright` service over WebSocket.
 
 ---
 
-### Step 2: The Celery Beat Scheduler
+### Step 2: The Celery Beat Scheduler (Disabled by Default)
 
 * Run `celery-beat` as a dedicated service in `docker/docker-compose.yml` using `django-celery-beat`.
-* Schedule `fetch_articles_task` every 15 minutes on the `ingestion` queue.
-* Schedule a daily cold-archival task to compress and offload `RawArticle` heavy payloads older than 7 days (`RAW_ARTICLE_RETENTION_DAYS`) to a pluggable `StorageBackend` (local compressed volume or MinIO/S3), keeping metadata rows in PostgreSQL so `RawArticle.get_content()` remains seamless.
+* Seed periodic tasks (`fetch_articles_task`, `resynthesize_developing_clusters`, `archive_expired_raw_articles`) with **`enabled=False` by default** so during development you can trigger ingestion manually without filling the DB automatically.
+* Operators toggle schedules on/off and adjust intervals/cron expressions from the **Config & Schedules** UI.
+* Cold archival uses a configurable **`N`-day** hot window (`RAW_ARTICLE_RETENTION_DAYS`, default `7`), compressing and offloading heavy `source_data` payloads to a pluggable `StorageBackend` while keeping metadata in PostgreSQL so `RawArticle.get_content()` remains seamless.
 
 ---
 
-### Step 3: The Fetching & Extraction Engine
+### Step 3: DB-Backed Data Sources & Pluggable Rate Limiting
 
-* **RSS Feeds (`sumsaar/rss.py`):**
-  * Parse `sumsaar/runtime/feeds.csv` while filtering `feeds_blacklist.csv` (and respect pause/blacklist state from the Operations Console).
-  * Replace the calendar-day `datefilter` with **watermark-based incremental ingestion** (tracking per-feed last-processed timestamp, handling timezone-aware dates and entries missing `published`).
-* **Crowdsourced Sources (`reddit`, `twitter`):**
-  * Support `source_type` (`rss`, `reddit`, `twitter`, `web`) on `RawArticle` so social/crowdsourced posts enter the same clustering pipeline while carrying source-credibility metadata for `facts_timeline`.
-  * Throttle Reddit ingestion (~58 req/min via Redis) and ingest X/Twitter via managed API/RSS-bridge.
+* **DB-Backed `DataSource` Model (replacing `feeds.csv` / `feeds_blacklist.csv`):**
+  * Store all sources (`rss`, `reddit`, `twitter`, `web`) in PostgreSQL (`DataSource`: `name`, `url`, `source_type`, `is_active`, `is_blacklisted`, `rate_limit_rpm`, `last_watermark`, `config` JSONB).
+  * Provide a one-time management command to seed initial rows from `sumsaar/runtime/feeds.csv` and `feeds_blacklist.csv`, and manage sources (add, pause, blacklist, delete) from the **Sources** UI.
+* **Generic, Pluggable Rate Limiter:**
+  * Implement a Redis-backed `RateLimiter` interface shared across **all** ingestion engines (`rss`, `reddit`, `twitter`, `web`), configured per `DataSource` (`rate_limit_rpm`) with graceful backoff on HTTP 429.
+* **Fetching & Extraction (`sumsaar/rss.py`, `sumsaar/crawler.py`):**
+  * Use **watermark-based incremental ingestion** (`last_watermark` on `DataSource`) with timezone-safe date parsing and missing-`published` handling.
+  * Use **`trafilatura`** as the primary HTML extractor, falling back to the remote **`playwright`** service (`scrape_with_playwright`) with explicit timeouts and context cleanup.
 * **Image Extraction & Representational Detection (Zero VRAM):**
   * Extract `lead_image`, `image_caption`, and `media` from `og:image`, `twitter:image`, `<figcaption>`, and RSS `<media:content>`.
   * Filter out tiny/logo/tracking images deterministically and flag `"file photo"` / `"representational"` / `"stock"` captions (`is_representational: true`).
-  * Rank candidate images across the `StoryCluster` using **semantic image-vs-headline scoring** (CPU ONNX CLIP/SigLIP) + caption entity overlap, prioritizing event-specific photos and labeling representational images honestly in the UI.
-* **Article Extraction (`sumsaar/crawler.py`):**
-  * Use **`trafilatura`** as the primary HTML content extractor.
-  * Fall back to headless **Playwright** (`scrape_with_playwright`) for JS-rendered pages, with explicit navigation timeouts (e.g., 15–20s) and guaranteed browser context cleanup.
+  * Rank candidate images across the `StoryCluster` using **semantic image-vs-headline scoring** (CPU ONNX CLIP/SigLIP) + caption entity overlap.
 
 ---
 
@@ -47,7 +48,7 @@ Phase 2 (Ingestion Worker — `ingestion` queue) focuses on fetching raw article
 
 Operational visibility and manual ground-truthing are served via DRF endpoints and rendered in the **React + Bootstrap 5 Operations Console** (gated to staff users):
 
-* **Pipeline Overview:** Per-stage counts (`RawArticle`, `StoryCluster`, `SynthesizedArticle`), Celery queue depths (`ingestion` / `llm`), Celery Beat schedule, and worker health (polled every 10–30s).
-* **Ingestion & Source Monitor:** Per-feed table showing last successful fetch, 24h item count, consecutive failures, and controls to pause/resume, blacklist/unblacklist, or trigger an on-demand single-feed fetch.
-* **Cluster & Synthesis Workbench:** Split-screen review of `SynthesizedArticle` vs. contributing `RawArticle`s, L2 similarity scores, L3 NER entity overlap, and controls to re-synthesize, split/merge clusters, or settle/archive a story.
-* **LLM Job Monitor:** Pending/running/completed/failed tasks from `PipelineEvent` with error details.
+* **Pipeline Overview:** Per-stage counts, 24h stage error breakdown, Celery queue depths (`ingestion` / `llm`), Celery Beat schedule, and worker health (polled every 10–30s).
+* **Ingestion & Source Monitor:** DB-backed `DataSource` table showing health, 24h stage funnel, errors/drops, latency, logs, and controls to **add**, **pause/resume**, **blacklist/unblacklist**, or **trigger an on-demand fetch**.
+* **Cluster & Synthesis Workbench:** Interactive Cluster Graph + Inspector with L2 similarity scores, L3 NER tags, lead-image selection, and controls to **add a `RawArticle` to a cluster**, **remove an item from a cluster**, re-synthesize, split/merge, or settle/archive.
+* **LLM Job Monitor & Config:** Pending/running/completed/failed tasks from `PipelineEvent`, plus **Config & Schedules** (Beat toggles/cron builder, `RAW_ARTICLE_RETENTION_DAYS`, per-role LLM endpoints).

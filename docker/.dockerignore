@@ -1,0 +1,4 @@
+postgres-data/
+mongo-data/
+__pycache__/
+*.pyc

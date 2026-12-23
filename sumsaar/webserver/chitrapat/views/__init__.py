@@ -5,14 +5,37 @@ from .articles import (
     SynthesizedArticleListView,
 )
 from .health import HealthCheckView
-from .operations import FetchArticlesView, PipelineOverviewView
+from .operations import (
+    ClusterActionView,
+    ClusterItemsView,
+    DataSourceDetailView,
+    DataSourceEventsView,
+    DataSourceFetchView,
+    DataSourceListCreateView,
+    FetchArticlesView,
+    KeywordAnalyticsView,
+    PipelineEventListView,
+    PipelineOverviewView,
+    RuntimeConfigView,
+)
+from .search import HybridSearchView
 
 __all__ = [
+    'ClusterActionView',
+    'ClusterItemsView',
+    'DataSourceDetailView',
+    'DataSourceEventsView',
+    'DataSourceFetchView',
+    'DataSourceListCreateView',
     'FetchArticlesView',
     'HealthCheckView',
+    'HybridSearchView',
+    'KeywordAnalyticsView',
+    'PipelineEventListView',
     'PipelineOverviewView',
     'RawArticleDetailView',
     'RawArticleListView',
+    'RuntimeConfigView',
     'SynthesizedArticleDetailView',
     'SynthesizedArticleListView',
 ]

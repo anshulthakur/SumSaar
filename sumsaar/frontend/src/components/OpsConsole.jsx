@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Alert,
   Badge,
@@ -14,6 +14,7 @@ import {
   Table,
   Tabs,
 } from 'react-bootstrap';
+import { api } from '../api/client';
 import {
   MOCK_KEYWORD_ANALYTICS,
   MOCK_LLM_JOBS,
@@ -26,9 +27,16 @@ import CronScheduleModal from './CronScheduleModal';
 export default function OpsConsole({
   stories,
   feeds,
+  unclustered = [],
+  apiConnected = false,
+  activeTab = 'overview',
+  onSelectTab,
   onToggleFeedStatus,
   onTriggerFeedFetch,
+  onAddSource,
   onUpdateClusterStatus,
+  onAddArticleToCluster,
+  onRemoveArticleFromCluster,
 }) {
   const [selectedClusterId, setSelectedClusterId] = useState(stories[0]?.cluster_id || null);
   const [actionBanner, setActionBanner] = useState(null);
@@ -37,11 +45,19 @@ export default function OpsConsole({
   const [inspectingFeed, setInspectingFeed] = useState(null);
   const [workbenchView, setWorkbenchView] = useState('graph');
   const [analyticsTimeframe, setAnalyticsTimeframe] = useState('24h');
+  const [showAddSource, setShowAddSource] = useState(false);
+  const [newSource, setNewSource] = useState({ name: '', source_type: 'rss', url: '', rate_limit_rpm: 30 });
+  const [showAddToCluster, setShowAddToCluster] = useState(false);
+  const [confirmAction, setConfirmAction] = useState(null);
+
+  const [liveOverview, setLiveOverview] = useState(null);
+  const [liveEvents, setLiveEvents] = useState(null);
+  const [liveKeywords, setLiveKeywords] = useState(null);
 
   const [beatConfigs, setBeatConfigs] = useState([
-    { id: 'fetch', task: 'fetch_articles_task', queue: 'ingestion', cron: '*/15 * * * *', enabled: true, desc: 'Poll active RSS feeds' },
-    { id: 'resynth', task: 'resynthesize_developing_clusters', queue: 'llm', cron: '0 */6 * * *', enabled: true, desc: 'Full re-synthesis of developing stories' },
-    { id: 'cleanup', task: 'cleanup_expired_raw_articles', queue: 'ingestion', cron: '0 2 * * *', enabled: true, desc: 'Hard-delete RawArticles past retention' },
+    { id: 'fetch', task: 'fetch_articles_task', queue: 'ingestion', cron: '*/15 * * * *', enabled: false, desc: 'Poll active DB DataSources' },
+    { id: 'resynth', task: 'resynthesize_developing_clusters', queue: 'llm', cron: '0 */6 * * *', enabled: false, desc: 'Full re-synthesis of developing stories' },
+    { id: 'archive', task: 'archive_expired_raw_articles', queue: 'ingestion', cron: '0 2 * * *', enabled: false, desc: 'Cold-archive RawArticles past N-day window' },
   ]);
 
   const [knobs, setKnobs] = useState({
@@ -53,6 +69,55 @@ export default function OpsConsole({
     reasoningLevel: 'off',
     numCtx: 8192,
   });
+
+  useEffect(() => {
+    if (!apiConnected) return;
+    let active = true;
+    const loadOps = async () => {
+      try {
+        const [ov, ev, cfg] = await Promise.all([
+          api.getPipelineOverview(),
+          api.getEvents(),
+          api.getConfig(),
+        ]);
+        if (!active) return;
+        setLiveOverview(ov);
+        if (Array.isArray(ev)) setLiveEvents(ev);
+        if (Array.isArray(cfg?.schedules) && cfg.schedules.length > 0) {
+          setBeatConfigs(
+            cfg.schedules.map((s) => ({
+              id: s.id,
+              task: s.task,
+              queue: s.queue,
+              cron: s.cron,
+              enabled: s.enabled,
+              desc: s.name,
+            }))
+          );
+        }
+        const retCfg = (cfg?.configs || []).find((c) => c.key === 'RAW_ARTICLE_RETENTION_DAYS');
+        if (retCfg) {
+          setKnobs((k) => ({ ...k, retentionDays: Number(retCfg.value) || 7 }));
+        }
+      } catch {
+        // Keep last state on transient error
+      }
+    };
+    loadOps();
+    const timer = setInterval(loadOps, 15000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [apiConnected]);
+
+  useEffect(() => {
+    if (!apiConnected) return;
+    api
+      .getKeywordAnalytics(analyticsTimeframe)
+      .then((res) => setLiveKeywords(res?.results || []))
+      .catch(() => {});
+  }, [apiConnected, analyticsTimeframe]);
 
   const [roleEndpoints, setRoleEndpoints] = useState([
     { role: 'FactExtractor', override: false, baseUrl: MOCK_PIPELINE_STATS.llm_backend.endpoint, model: 'qwen3.5:4b', reasoning: 'off' },
@@ -78,9 +143,9 @@ export default function OpsConsole({
             Staff-only pipeline telemetry, source management & cluster ground-truthing
           </div>
         </div>
-        <Badge bg="success" className="px-3 py-2">
+        <Badge bg={apiConnected ? 'success' : 'secondary'} className="px-3 py-2">
           <i className="bi bi-activity me-1" />
-          All Docker Workers Healthy
+          {apiConnected ? 'Live DRF API Connected' : 'Mock Data Mode'}
         </Badge>
       </div>
 
@@ -90,15 +155,15 @@ export default function OpsConsole({
         </Alert>
       )}
 
-      <Tabs defaultActiveKey="overview" className="mb-3">
+      <Tabs activeKey={activeTab} onSelect={(k) => onSelectTab?.(k || 'overview')} className="mb-3">
         <Tab eventKey="overview" title="Pipeline Overview">
           <Row className="g-3 mb-3">
             <Col xs={6} md={3}>
               <Card className="sumsaar-surface rounded-3 h-100">
                 <Card.Body>
-                  <div className="small sumsaar-muted">Raw Staged (24h / 7d)</div>
+                  <div className="small sumsaar-muted">Raw Staged</div>
                   <div className="h4 fw-bold mt-1 mb-0">
-                    {stats.raw_staged_24h} <span className="fs-6 sumsaar-muted">/ {stats.raw_staged_7d}</span>
+                    {liveOverview ? liveOverview.raw_articles : stats.raw_staged_24h}
                   </div>
                 </Card.Body>
               </Card>
@@ -107,7 +172,11 @@ export default function OpsConsole({
               <Card className="sumsaar-surface rounded-3 h-100">
                 <Card.Body>
                   <div className="small sumsaar-muted">Developing Clusters</div>
-                  <div className="h4 fw-bold mt-1 mb-0">{stats.clusters_developing}</div>
+                  <div className="h4 fw-bold mt-1 mb-0">
+                    {liveOverview
+                      ? liveOverview.clusters_by_status?.developing || 0
+                      : stats.clusters_developing}
+                  </div>
                 </Card.Body>
               </Card>
             </Col>
@@ -115,15 +184,21 @@ export default function OpsConsole({
               <Card className="sumsaar-surface rounded-3 h-100">
                 <Card.Body>
                   <div className="small sumsaar-muted">Settled Clusters</div>
-                  <div className="h4 fw-bold mt-1 mb-0">{stats.clusters_settled}</div>
+                  <div className="h4 fw-bold mt-1 mb-0">
+                    {liveOverview
+                      ? liveOverview.clusters_by_status?.settled || 0
+                      : stats.clusters_settled}
+                  </div>
                 </Card.Body>
               </Card>
             </Col>
             <Col xs={6} md={3}>
               <Card className="sumsaar-surface rounded-3 h-100">
                 <Card.Body>
-                  <div className="small sumsaar-muted">Synthesized (24h)</div>
-                  <div className="h4 fw-bold mt-1 mb-0">{stats.synthesized_24h}</div>
+                  <div className="small sumsaar-muted">Synthesized Articles</div>
+                  <div className="h4 fw-bold mt-1 mb-0">
+                    {liveOverview ? liveOverview.synthesized_articles : stats.synthesized_24h}
+                  </div>
                 </Card.Body>
               </Card>
             </Col>
@@ -231,7 +306,26 @@ export default function OpsConsole({
                       </tr>
                     </thead>
                     <tbody>
-                      {stats.stage_errors_24h.map((row) => (
+                      {(liveOverview
+                        ? ['fetch', 'extract', 'cluster', 'llm'].map((stageName) => {
+                            const rows = (liveOverview.stage_breakdown_24h || []).filter(
+                              (r) => r.stage === stageName
+                            );
+                            const ok = rows
+                              .filter((r) => r.outcome === 'ok')
+                              .reduce((acc, r) => acc + r.total, 0);
+                            const errors = rows
+                              .filter((r) => r.outcome !== 'ok')
+                              .reduce((acc, r) => acc + r.total, 0);
+                            return {
+                              stage: stageName.toUpperCase(),
+                              ok,
+                              errors,
+                              note: rows.length === 0 ? 'No events in last 24h' : 'Live from PipelineEvent',
+                            };
+                          })
+                        : stats.stage_errors_24h
+                      ).map((row) => (
                         <tr key={row.stage}>
                           <td className="fw-semibold small">{row.stage}</td>
                           <td>
@@ -256,6 +350,15 @@ export default function OpsConsole({
         <Tab eventKey="feeds" title={`Sources (${feeds.length})`}>
           <Card className="sumsaar-surface rounded-3">
             <Card.Body>
+              <div className="d-flex justify-content-between align-items-center mb-3">
+                <div className="small sumsaar-muted">
+                  DB-backed `DataSource` registry with per-source rate limits
+                </div>
+                <Button size="sm" variant="primary" onClick={() => setShowAddSource(true)}>
+                  <i className="bi bi-plus-lg me-1" />
+                  Add Source
+                </Button>
+              </div>
               <Table responsive hover className="align-middle mb-0">
                 <thead>
                   <tr>
@@ -348,12 +451,21 @@ export default function OpsConsole({
                           <Button
                             size="sm"
                             variant="outline-danger"
-                            onClick={() =>
-                              onToggleFeedStatus(
-                                feed.id,
-                                feed.status === 'blacklisted' ? 'active' : 'blacklisted'
-                              )
-                            }
+                            onClick={() => {
+                              if (feed.status === 'blacklisted') {
+                                onToggleFeedStatus(feed.id, 'active');
+                              } else {
+                                setConfirmAction({
+                                  title: 'Blacklist DataSource',
+                                  message: `Blacklist "${feed.name}"? Ingestion for this source will stop until unbanned.`,
+                                  confirmLabel: 'Blacklist',
+                                  onConfirm: () => {
+                                    onToggleFeedStatus(feed.id, 'blacklisted');
+                                    notify(`Blacklisted "${feed.name}"`);
+                                  },
+                                });
+                              }
+                            }}
                           >
                             {feed.status === 'blacklisted' ? 'Unban' : 'Blacklist'}
                           </Button>
@@ -472,9 +584,19 @@ export default function OpsConsole({
                       <div className="small">{selectedStory.paragraphs[0]}</div>
                     </div>
 
-                    <h6 className="fw-bold mb-2">
-                      Contributing RawArticles (L2 Similarity & L3 NER Gate)
-                    </h6>
+                    <div className="d-flex justify-content-between align-items-center mb-2">
+                      <h6 className="fw-bold mb-0">
+                        Contributing RawArticles (L2 Similarity & L3 NER Gate)
+                      </h6>
+                      <Button
+                        size="sm"
+                        variant="outline-primary"
+                        onClick={() => setShowAddToCluster(true)}
+                      >
+                        <i className="bi bi-plus-lg me-1" />
+                        Add Item
+                      </Button>
+                    </div>
                     <div className="d-flex flex-column gap-2">
                       {selectedStory.sources.map((src) => (
                         <div
@@ -539,6 +661,28 @@ export default function OpsConsole({
                               >
                                 Original <i className="bi bi-box-arrow-up-right ms-1" />
                               </Button>
+                              <Button
+                                size="sm"
+                                variant="outline-danger"
+                                onClick={() =>
+                                  setConfirmAction({
+                                    title: 'Remove Article from Cluster',
+                                    message: `Remove RawArticle #${src.raw_article_id} ("${src.title}") from Cluster #${selectedStory.cluster_id}?`,
+                                    confirmLabel: 'Remove',
+                                    onConfirm: () => {
+                                      onRemoveArticleFromCluster?.(
+                                        selectedStory.cluster_id,
+                                        src.raw_article_id
+                                      );
+                                      notify(
+                                        `Removed RawArticle #${src.raw_article_id} from Cluster #${selectedStory.cluster_id}`
+                                      );
+                                    },
+                                  })
+                                }
+                              >
+                                Remove
+                              </Button>
                             </div>
                           </div>
                         </div>
@@ -565,7 +709,17 @@ export default function OpsConsole({
                   </tr>
                 </thead>
                 <tbody>
-                  {MOCK_LLM_JOBS.map((job) => (
+                  {(liveEvents
+                    ? liveEvents.map((ev) => ({
+                        id: ev.id,
+                        raw_id: ev.feed_id || '—',
+                        action: ev.stage,
+                        status: ev.outcome === 'ok' ? 'completed' : 'failed',
+                        duration: ev.duration_ms ? `${ev.duration_ms}ms` : '—',
+                        detail: ev.detail || ev.error_code || '—',
+                      }))
+                    : MOCK_LLM_JOBS
+                  ).map((job) => (
                     <tr key={job.id}>
                       <td className="small font-monospace">
                         #{job.id} · raw:{job.raw_id}
@@ -622,7 +776,14 @@ export default function OpsConsole({
                   </tr>
                 </thead>
                 <tbody>
-                  {(MOCK_KEYWORD_ANALYTICS[analyticsTimeframe] || []).map((row) => (
+                  {(liveKeywords
+                    ? liveKeywords.map((row) => ({
+                        keyword: `${row.entity_type}: ${row.entity}`,
+                        count: row.count,
+                        trend: 'live',
+                      }))
+                    : MOCK_KEYWORD_ANALYTICS[analyticsTimeframe] || []
+                  ).map((row) => (
                     <tr key={row.keyword}>
                       <td className="fw-semibold">{row.keyword}</td>
                       <td>{row.count}</td>
@@ -863,7 +1024,22 @@ export default function OpsConsole({
                       <Button
                         size="sm"
                         variant="primary"
-                        onClick={() => notify('Saved Celery Beat schedules and pipeline knobs')}
+                        onClick={() => {
+                          if (apiConnected) {
+                            api
+                              .saveConfig({
+                                configs: [
+                                  {
+                                    key: 'RAW_ARTICLE_RETENTION_DAYS',
+                                    value: knobs.retentionDays,
+                                  },
+                                ],
+                                schedules: beatConfigs,
+                              })
+                              .catch(() => {});
+                          }
+                          notify('Saved Celery Beat schedules and pipeline knobs');
+                        }}
                       >
                         Save Configuration
                       </Button>
@@ -891,7 +1067,26 @@ export default function OpsConsole({
                       </tr>
                     </thead>
                     <tbody>
-                      {stats.stage_errors_24h.map((row) => (
+                      {(liveOverview
+                        ? ['fetch', 'extract', 'cluster', 'llm'].map((stageName) => {
+                            const rows = (liveOverview.stage_breakdown_24h || []).filter(
+                              (r) => r.stage === stageName
+                            );
+                            const ok = rows
+                              .filter((r) => r.outcome === 'ok')
+                              .reduce((acc, r) => acc + r.total, 0);
+                            const errors = rows
+                              .filter((r) => r.outcome !== 'ok')
+                              .reduce((acc, r) => acc + r.total, 0);
+                            return {
+                              stage: stageName.toUpperCase(),
+                              ok,
+                              errors,
+                              note: rows.length === 0 ? 'No events in last 24h' : 'Live from PipelineEvent',
+                            };
+                          })
+                        : stats.stage_errors_24h
+                      ).map((row) => (
                         <tr key={row.stage}>
                           <td className="fw-semibold small">{row.stage}</td>
                           <td>
@@ -1006,6 +1201,155 @@ export default function OpsConsole({
         <Modal.Footer>
           <Button variant="outline-secondary" size="sm" onClick={() => setInspectingFeed(null)}>
             Close
+          </Button>
+        </Modal.Footer>
+      </Modal>
+
+      <Modal show={showAddSource} onHide={() => setShowAddSource(false)} centered>
+        <Modal.Header closeButton>
+          <Modal.Title className="h5 fw-bold">Add DataSource</Modal.Title>
+        </Modal.Header>
+        <Modal.Body>
+          <Form className="d-flex flex-column gap-3">
+            <Form.Group>
+              <Form.Label className="small mb-1">Name</Form.Label>
+              <Form.Control
+                size="sm"
+                className="sumsaar-input"
+                placeholder="e.g. Reuters Tech RSS"
+                value={newSource.name}
+                onChange={(e) => setNewSource((s) => ({ ...s, name: e.target.value }))}
+              />
+            </Form.Group>
+            <Row className="g-2">
+              <Col xs={6}>
+                <Form.Group>
+                  <Form.Label className="small mb-1">Source Type</Form.Label>
+                  <Form.Select
+                    size="sm"
+                    className="sumsaar-input"
+                    value={newSource.source_type}
+                    onChange={(e) => setNewSource((s) => ({ ...s, source_type: e.target.value }))}
+                  >
+                    <option value="rss">RSS</option>
+                    <option value="reddit">Reddit</option>
+                    <option value="twitter">Twitter</option>
+                    <option value="web">Web</option>
+                  </Form.Select>
+                </Form.Group>
+              </Col>
+              <Col xs={6}>
+                <Form.Group>
+                  <Form.Label className="small mb-1">Rate Limit (RPM)</Form.Label>
+                  <Form.Control
+                    size="sm"
+                    type="number"
+                    className="sumsaar-input"
+                    value={newSource.rate_limit_rpm}
+                    onChange={(e) =>
+                      setNewSource((s) => ({ ...s, rate_limit_rpm: Number(e.target.value) }))
+                    }
+                  />
+                </Form.Group>
+              </Col>
+            </Row>
+            <Form.Group>
+              <Form.Label className="small mb-1">Feed / Source URL</Form.Label>
+              <Form.Control
+                size="sm"
+                className="sumsaar-input"
+                placeholder="https://..."
+                value={newSource.url}
+                onChange={(e) => setNewSource((s) => ({ ...s, url: e.target.value }))}
+              />
+            </Form.Group>
+          </Form>
+        </Modal.Body>
+        <Modal.Footer>
+          <Button variant="outline-secondary" size="sm" onClick={() => setShowAddSource(false)}>
+            Cancel
+          </Button>
+          <Button
+            variant="primary"
+            size="sm"
+            disabled={!newSource.name.trim() || !newSource.url.trim()}
+            onClick={() => {
+              onAddSource?.(newSource);
+              notify(`Added DataSource "${newSource.name}"`);
+              setNewSource({ name: '', source_type: 'rss', url: '', rate_limit_rpm: 30 });
+              setShowAddSource(false);
+            }}
+          >
+            Save Source
+          </Button>
+        </Modal.Footer>
+      </Modal>
+
+      <Modal show={showAddToCluster} onHide={() => setShowAddToCluster(false)} size="lg" centered>
+        <Modal.Header closeButton>
+          <Modal.Title className="h5 fw-bold">
+            Add RawArticle to Cluster #{selectedStory?.cluster_id}
+          </Modal.Title>
+        </Modal.Header>
+        <Modal.Body>
+          {unclustered.length === 0 ? (
+            <div className="small sumsaar-muted">No unclustered RawArticles available.</div>
+          ) : (
+            <div className="d-flex flex-column gap-2">
+              {unclustered.map((item) => (
+                <div
+                  key={item.raw_article_id}
+                  className="sumsaar-subpanel rounded-2 p-2 px-3 d-flex justify-content-between align-items-center gap-2"
+                >
+                  <div>
+                    <div className="small fw-semibold">
+                      #{item.raw_article_id} · {item.title}
+                    </div>
+                    <div className="small sumsaar-muted">
+                      {item.outlet} ({item.source_type}) · {item.published_at}
+                    </div>
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    onClick={() => {
+                      onAddArticleToCluster?.(selectedStory.cluster_id, item);
+                      notify(`Added RawArticle #${item.raw_article_id} to Cluster #${selectedStory.cluster_id}`);
+                      setShowAddToCluster(false);
+                    }}
+                  >
+                    Add
+                  </Button>
+                </div>
+              ))}
+            </div>
+          )}
+        </Modal.Body>
+        <Modal.Footer>
+          <Button variant="outline-secondary" size="sm" onClick={() => setShowAddToCluster(false)}>
+            Close
+          </Button>
+        </Modal.Footer>
+      </Modal>
+
+      <Modal show={Boolean(confirmAction)} onHide={() => setConfirmAction(null)} centered>
+        <Modal.Header closeButton>
+          <Modal.Title className="h5 fw-bold">{confirmAction?.title}</Modal.Title>
+        </Modal.Header>
+        <Modal.Body className="small">{confirmAction?.message}</Modal.Body>
+        <Modal.Footer>
+          <Button variant="outline-secondary" size="sm" onClick={() => setConfirmAction(null)}>
+            Cancel
+          </Button>
+          <Button
+            variant="danger"
+            size="sm"
+            onClick={() => {
+              confirmAction?.onConfirm();
+              setConfirmAction(null);
+            }}
+          >
+            {confirmAction?.confirmLabel || 'Confirm'}
           </Button>
         </Modal.Footer>
       </Modal>

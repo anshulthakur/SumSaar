@@ -5,10 +5,10 @@ ENV PYTHONPATH="${PYTHONPATH}:/app"
 ENV NLTK_DATA=/usr/share/nltk_data
 ENV DEBIAN_FRONTEND=noninteractive
 ENV TZ=Asia/Kolkata
+ENV FASTEMBED_CACHE_PATH=/opt/fastembed-cache
 
 WORKDIR /app
 
-# Install Python 3.12 and build tools
 RUN apt-get update && apt-get install -y \
     python3-pip \
     build-essential \
@@ -18,24 +18,20 @@ RUN apt-get update && apt-get install -y \
     tzdata \
     && rm -rf /var/lib/apt/lists/*
 
-# Install Python dependencies
 COPY requirements.txt /tmp/requirements.txt
-RUN pip install --no-cache-dir --prefer-binary --break-system-packages -r /tmp/requirements.txt
+RUN pip install --no-cache-dir --prefer-binary --break-system-packages -r /tmp/requirements.txt \
+    && python3 -m spacy download en_core_web_sm
 
 COPY nltk_data /usr/share/nltk_data
-RUN pip install --no-cache-dir --break-system-packages celery redis pgvector
 
-# Pre-download the MiniLM model
-RUN python3 -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('all-MiniLM-L6-v2')" \
-    && mv /root/.cache/huggingface /opt/huggingface-cache
-ENV HF_HOME=/opt/huggingface-cache
-
+# Pre-download CPU ONNX FastEmbed model
+RUN mkdir -p /opt/fastembed-cache \
+    && python3 -c "from fastembed import TextEmbedding; TextEmbedding(model_name='BAAI/bge-small-en-v1.5')"
 
 COPY . /app
 
 WORKDIR /app/sumsaar/webserver
 
-# Control threading
 ENV OMP_NUM_THREADS=8
 ENV OPENBLAS_NUM_THREADS=8
 ENV MKL_NUM_THREADS=8

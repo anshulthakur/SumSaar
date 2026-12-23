@@ -1,0 +1,155 @@
+import logging
+import re
+from typing import List, Type
+
+from openai import OpenAI
+from pydantic import BaseModel
+
+from sumsaar.settings import (
+    LLM_NUM_CTX,
+    LLM_REASONING_LEVEL,
+    LLM_ROLE_OVERRIDES,
+    OPENAI_API_KEY,
+    OPENAI_BASE_URL,
+    SUMMARY_LLM,
+)
+
+logger = logging.getLogger(__name__)
+
+
+class FactItem(BaseModel):
+    entity: str
+    value: str
+    timestamp: str = ''
+    source: str = ''
+    conflict_resolved: bool = False
+
+
+class FactExtractorOutput(BaseModel):
+    facts: List[FactItem] = []
+
+
+class LLMArticle(BaseModel):
+    title: str
+    content: str
+    keywords: List[str] = []
+    facts_timeline: List[FactItem] = []
+
+
+class LLM:
+    """Base OpenAI-SDK client with per-role endpoint overrides and structured JSON output."""
+
+    role_name: str = 'Default'
+
+    def __init__(self, base_url=None, api_key=None, model=None, reasoning_level=None):
+        override = LLM_ROLE_OVERRIDES.get(self.role_name, {})
+        resolved_url = base_url or override.get('base_url') or OPENAI_BASE_URL
+        if not resolved_url.rstrip('/').endswith('/v1'):
+            resolved_url = f"{resolved_url.rstrip('/')}/v1"
+
+        self.model = model or override.get('model') or SUMMARY_LLM
+        self.reasoning_level = (
+            reasoning_level or override.get('reasoning') or LLM_REASONING_LEVEL
+        ).lower()
+        self.client = OpenAI(
+            base_url=resolved_url,
+            api_key=api_key or override.get('api_key') or OPENAI_API_KEY,
+            timeout=300,
+        )
+        self.system_prompt = ''
+
+    @staticmethod
+    def clean_control_chars(text: str) -> str:
+        return re.sub(r'[\x00-\x08\x0b\x0c\x0e-\x1f]', '', text or '')
+
+    def _build_extra_body(self) -> dict:
+        extra = {
+            'keep_alive': '10m',
+            'options': {
+                'num_ctx': LLM_NUM_CTX,
+                'repeat_last_n': 64,
+                'repeat_penalty': 1.05,
+            },
+        }
+        # Ollama / Qwen3.5 thinking toggle: disable thinking when reasoning is off
+        if self.reasoning_level == 'off':
+            extra['think'] = False
+        elif self.reasoning_level == 'low':
+            extra['think'] = True
+        return extra
+
+    def generate(
+        self,
+        prompt: str,
+        schema_model: Type[BaseModel] | None = LLMArticle,
+    ):
+        """Invoke the LLM and validate structured JSON output; raises on failure."""
+        kwargs = {
+            'model': self.model,
+            'messages': [
+                {'role': 'system', 'content': self.system_prompt},
+                {'role': 'user', 'content': prompt},
+            ],
+            'temperature': 0.2,
+            'top_p': 0.85,
+            'seed': 0,
+            'extra_body': self._build_extra_body(),
+        }
+
+        if self.reasoning_level in ('low', 'medium'):
+            kwargs['reasoning_effort'] = self.reasoning_level
+
+        if schema_model is not None:
+            kwargs['response_format'] = {
+                'type': 'json_schema',
+                'json_schema': {
+                    'name': schema_model.__name__,
+                    'strict': True,
+                    'schema': schema_model.model_json_schema(),
+                },
+            }
+
+        response = self.client.chat.completions.create(**kwargs)
+        raw_content = self.clean_control_chars(response.choices[0].message.content)
+        if schema_model is not None:
+            return schema_model.model_validate_json(raw_content)
+        return raw_content
+
+
+class FactExtractor(LLM):
+    role_name = 'FactExtractor'
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.system_prompt = (
+            'Extract key atomic facts, figures, dates, and distinct events from the text. '
+            'Return strict JSON matching the schema with a list of facts '
+            '(entity, value, timestamp, source, conflict_resolved=false). '
+            'Focus on verifiable hard information and ignore opinions or fluff.'
+        )
+
+
+class StoryUpdater(LLM):
+    role_name = 'StoryUpdater'
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.system_prompt = (
+            'You are a news editor maintaining a developing story. '
+            'Given Current Story, Existing Facts Timeline, and New Facts, '
+            'produce an updated headline, comprehensive narrative, keywords, and merged facts_timeline. '
+            'If a new fact contradicts or updates an older number/status, resolve the conflict '
+            'chronologically, set conflict_resolved=true on the updated fact, and reflect the latest figure '
+            'in the narrative without deleting relevant historical context.'
+        )
+
+
+class Summarizer(LLM):
+    role_name = 'Summarizer'
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.system_prompt = (
+            'Write a clear, factual news synthesis based on the provided article. '
+            'Return strict JSON with title, content, keywords, and initial atomic facts_timeline.'
+        )

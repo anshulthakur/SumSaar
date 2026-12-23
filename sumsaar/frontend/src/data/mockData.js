@@ -494,6 +494,51 @@ export const MOCK_STORIES = [
   },
 ];
 
+export const MOCK_UNCLUSTERED_ARTICLES = [
+  {
+    id: 415,
+    raw_article_id: 415,
+    source_type: 'rss',
+    outlet: 'PowerGrid Today',
+    title: 'Western transmission corridor clears 400 kV battery interconnection',
+    url: 'https://example.com/powergrid-400kv',
+    published_at: '2026-12-23 09:42',
+    fetched_at: '2026-12-23 09:45',
+    l2_similarity: 0.78,
+    ner_entities: ['ORG: National Grid', 'QUANTITY: 400 kV'],
+    cached_text:
+      'Interconnection approval for the western corridor 400 kV LFP battery switchyard was issued this morning, clearing the path for Phase 1 energization.',
+  },
+  {
+    id: 416,
+    raw_article_id: 416,
+    source_type: 'reddit',
+    outlet: 'r/LocalLLaMA',
+    title: 'Qwen3.5 4B quantized benchmarks on 8GB desktop GPUs',
+    url: 'https://example.com/reddit-qwen35-4b',
+    published_at: '2026-12-23 09:15',
+    fetched_at: '2026-12-23 09:20',
+    l2_similarity: 0.76,
+    ner_entities: ['QUANTITY: 8 GB', 'CARDINAL: 4B'],
+    cached_text:
+      'Community benchmarks confirm Qwen3.5 4B Q4_K_M fits comfortably in 8 GB VRAM with 8K context and fast JSON schema output when reasoning is set to low/off.',
+  },
+  {
+    id: 417,
+    raw_article_id: 417,
+    source_type: 'twitter',
+    outlet: '@GridMonitor',
+    title: 'Substation transformer delivery arrives ahead of Q1 schedule',
+    url: 'https://example.com/x-transformer',
+    published_at: '2026-12-23 09:05',
+    fetched_at: '2026-12-23 09:10',
+    l2_similarity: 0.74,
+    ner_entities: ['DATE: Q1', 'ORG: National Grid'],
+    cached_text:
+      'Heavy-haul convoy delivered the first pair of 400 kV step-up transformers for the southern battery corridor.',
+  },
+];
+
 export const MOCK_FEEDS = [
   {
     id: 1,
