@@ -30,8 +30,8 @@ if not settings.configured:
     os.environ.setdefault("DJANGO_SETTINGS_MODULE", "sumsaar.webserver.webserver.settings")
     django.setup()
 
+from celery import current_app
 from chitrapat.models import RawArticle
-from chitrapat.tasks import process_item_task
 
 from sumsaar.crawler import scrape_with_playwright
 
@@ -212,7 +212,9 @@ def fetch(max_entries=0, datefilter=datetime.now().date()):
                 
                 # Trigger the processing pipeline immediately
                 logger.info(f"Triggering processing for {ra.id}")
-                process_item_task.delay(ra.id)
+                current_app.send_task(
+                    'chitrapat.tasks.process_item_task', args=[ra.id]
+                )
 
         except:
             logger.info('Exception occurred')

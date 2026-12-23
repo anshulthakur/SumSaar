@@ -38,11 +38,16 @@ INSTALLED_APPS = [
     'django.contrib.sessions',
     'django.contrib.messages',
     'django.contrib.staticfiles',
+    'django.contrib.postgres',
+    'rest_framework',
+    'corsheaders',
+    'django_celery_beat',
     'chitrapat',
 ]
 
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
+    'corsheaders.middleware.CorsMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
@@ -84,23 +89,11 @@ WSGI_APPLICATION = 'webserver.wsgi.application'
 DATABASES = {
     'default': {
         'ENGINE': 'django.db.backends.postgresql',
-        'NAME': 'sumsaar',
-        'USER': 'nayak',
-        'PASSWORD': 'testing@123',
-        'HOST': 'postgres',
-        'PORT': '5432',
-    }
-    ,
-    'mongo': {
-        'ENGINE': 'django_mongodb_backend',
-        'NAME': 'sumsaar_staging',
-        'USER': os.environ.get('MONGO_INITDB_ROOT_USERNAME', 'nayak'),
-        'PASSWORD': os.environ.get('MONGO_INITDB_ROOT_PASSWORD', 'testing123'),
-        'HOST': 'mongo',
-        'PORT': 27017,
-        # 'OPTIONS': {
-        #     'authSource': 'admin',
-        # },
+        'NAME': os.environ.get('POSTGRES_DB', 'sumsaar'),
+        'USER': os.environ.get('POSTGRES_USER', 'nayak'),
+        'PASSWORD': os.environ.get('POSTGRES_PASSWORD', 'testing@123'),
+        'HOST': os.environ.get('POSTGRES_HOST', 'postgres'),
+        'PORT': os.environ.get('POSTGRES_PORT', '5432'),
     }
 }
 
@@ -129,7 +122,7 @@ AUTH_PASSWORD_VALIDATORS = [
 
 LANGUAGE_CODE = 'en-us'
 
-TIME_ZONE = 'UTC'
+TIME_ZONE = 'Asia/Kolkata'
 
 USE_I18N = True
 
@@ -142,10 +135,10 @@ USE_TZ = True
 STATIC_URL = 'static/'
 
 # Celery Configuration
-CELERY_BROKER_URL = 'redis://redis:6379/0'
-CELERY_RESULT_BACKEND = 'redis://redis:6379/0'
+CELERY_BROKER_URL = os.environ.get('CELERY_BROKER_URL', 'redis://redis:6379/0')
+CELERY_RESULT_BACKEND = os.environ.get('CELERY_RESULT_BACKEND', 'redis://redis:6379/0')
 CELERY_ACCEPT_CONTENT = ['json']
 CELERY_TASK_SERIALIZER = 'json'
 CELERY_RESULT_SERIALIZER = 'json'
 
-DATABASE_ROUTERS = ['sumsaar.webserver.chitrapat.routers.PipelineRouter']
+CORS_ALLOW_ALL_ORIGINS = True

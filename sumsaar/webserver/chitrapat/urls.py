@@ -4,10 +4,11 @@ from . import views
 app_name = 'chitrapat'
 
 urlpatterns = [
-    path('', views.article_list, name='article_list'),
-    path('article/<int:pk>/', views.article_detail, name='article_detail'),
-    path('fetch-articles/', views.fetch_articles, name='fetch_articles'),
-    path('pipeline/', views.pipeline_dashboard, name='pipeline_dashboard'),
-    path('pipeline/raw/', views.raw_article_list, name='raw_article_list'),
-    path('pipeline/raw/<int:feed_id>/', views.raw_article_detail, name='raw_article_detail'),
+    path('api/health/', views.HealthCheckView.as_view(), name='health'),
+    path('api/articles/', views.SynthesizedArticleListView.as_view(), name='article_list'),
+    path('api/articles/<int:pk>/', views.SynthesizedArticleDetailView.as_view(), name='article_detail'),
+    path('api/raw-articles/', views.RawArticleListView.as_view(), name='raw_article_list'),
+    path('api/raw-articles/<int:pk>/', views.RawArticleDetailView.as_view(), name='raw_article_detail'),
+    path('api/fetch-articles/', views.FetchArticlesView.as_view(), name='fetch_articles'),
+    path('api/pipeline/', views.PipelineOverviewView.as_view(), name='pipeline_overview'),
 ]

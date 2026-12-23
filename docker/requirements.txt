@@ -16,9 +16,14 @@ matplotlib
 spacy
 openai
 django
+djangorestframework
+django-cors-headers
+django-celery-beat
 psycopg2-binary
 celery
 redis
 markdown
-django-mongodb-backend
+pgvector
+trafilatura
+fastembed
 sentence-transformers

@@ -5,6 +5,39 @@
 - Always club your actions into batch requests to avoid making too many calls to the LLM servers and exhaust the rate limit.
 - In case you want to write and execute tests to verify functionality, always do so within the virtual environment provided in the venv folder.
 
+## Rules to abide by
+
+### Refactor and condense instead of incremental grift
+* Instead of blindly adding every new feature as a standalone code addition, always consider refactoring the existing logic to include the incoming feature instead of incurring performance and design penalties of doing the same thing multiple times.
+
+### Incremental Execution & Atomic Commits Protocol
+* **Single Task / Step-by-Step Execution:** When addressing multi-item feedback, user reviews, or backlog items, execute one item at a time rather than bundling multiple distinct fixes together.
+* **Granular Verification:** Verify and test each item independently so changes can be cleanly reviewed and staged in separate git commits before proceeding to the next task.
+
+### Testing Protocols
+* **Test Coverage:** Any functional addition to the backend or frontend must also be accompanied by creation or updation of test cases to ensure maximum code coverage.
+* **Test-Driven Bugfixing:** When performing a bugfix, write a test first to reproduce the issue, verify that it fails, then write the fix, and test again to confirm it passes.
+* **Targeted Test Execution:** Only run tests for the component(s) that changed.
+
+### Theme Awareness & CSS Variables Protocol
+* Never assume a dark-only or light-only environment when adding or editing frontend styles.
+* **Mandatory Light/Dark Theme Compatibility:** Every frontend component, modal, drawer, table, or control **must** be fully theme-aware and render legibly in both light mode and dark mode.
+* **Strict CSS Variable Usage:** Never hardcode static background colors, borders, or text colors (e.g. raw `#ffffff`, `#121212`, or Bootstrap static utility classes like `text-dark` or `bg-white` on primary text/containers). Always use design token CSS variables defined in `src/index.css`:
+  * **Backgrounds:** `var(--bg-color)`, `var(--panel-bg)`, `var(--bg-black-color)`
+  * **Borders:** `var(--panel-border)`
+  * **Typography:** `var(--text-color)`, `var(--text-muted-color)`
+  * **Inputs & Controls:** `var(--input-bg)`, `var(--input-border)`, `var(--btn-close-filter)`
+
+### Backend and DRY principle
+* Backend is written in Django and Django REST framework. Extend features already provided in these frameworks rather than creating cheap implementatons.
+* Leverage class-based views, serializers, decorators, dependency injection and middlewares as much as possible instead of repeating code blocks.
+* For python, put imports on the top of the file instead of importing at the place of first use.
+
+### Frontend
+* Frontend uses React framework, and Bootstrap 5 for styling. Use Bootstrap react components extensively instead of relying on hard coding CSS classes.
+* Reserve use of explicit css classes and overrides where conventional component based approach does not work.
+
+
 ## 1. Objective
 The goal of **SumSaar** is to build a news aggregation pipeline that:
 1.  Ingests news stories from multiple sources including RSS feeds.

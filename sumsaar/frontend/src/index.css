@@ -1,0 +1,126 @@
+:root,
+[data-theme='light'] {
+  --bg-color: #f4f6f9;
+  --panel-bg: #ffffff;
+  --bg-black-color: #e9edf3;
+  --panel-border: #dbe2ea;
+  --text-color: #16202a;
+  --text-muted-color: #5b6877;
+  --input-bg: #ffffff;
+  --input-border: #c9d3df;
+  --btn-close-filter: none;
+  --accent-color: #0d6efd;
+  --accent-soft: rgba(13, 110, 253, 0.1);
+}
+
+[data-theme='dark'] {
+  --bg-color: #0d1117;
+  --panel-bg: #161b22;
+  --bg-black-color: #090c10;
+  --panel-border: #2b3440;
+  --text-color: #e6edf3;
+  --text-muted-color: #8b98a8;
+  --input-bg: #0d1117;
+  --input-border: #303a47;
+  --btn-close-filter: invert(1) grayscale(100%) brightness(200%);
+  --accent-color: #4ea1ff;
+  --accent-soft: rgba(78, 161, 255, 0.15);
+}
+
+body {
+  background-color: var(--bg-color);
+  color: var(--text-color);
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Inter, sans-serif;
+  transition: background-color 0.15s ease, color 0.15s ease;
+  margin: 0;
+}
+
+.sumsaar-surface {
+  background-color: var(--panel-bg);
+  color: var(--text-color);
+  border: 1px solid var(--panel-border);
+}
+
+.sumsaar-subpanel {
+  background-color: var(--bg-black-color);
+  color: var(--text-color);
+  border: 1px solid var(--panel-border);
+}
+
+.sumsaar-muted {
+  color: var(--text-muted-color) !important;
+}
+
+.sumsaar-input {
+  background-color: var(--input-bg) !important;
+  color: var(--text-color) !important;
+  border-color: var(--input-border) !important;
+}
+
+.sumsaar-input::placeholder {
+  color: var(--text-muted-color) !important;
+}
+
+.sumsaar-navbar {
+  background-color: var(--panel-bg);
+  border-bottom: 1px solid var(--panel-border);
+}
+
+.sumsaar-card {
+  background-color: var(--panel-bg);
+  color: var(--text-color);
+  border: 1px solid var(--panel-border);
+  transition: transform 0.12s ease, border-color 0.12s ease;
+}
+
+.sumsaar-card:hover {
+  border-color: var(--accent-color);
+}
+
+.sumsaar-clickable {
+  cursor: pointer;
+}
+
+.sumsaar-citation {
+  display: inline-block;
+  padding: 0 0.35rem;
+  margin: 0 0.1rem;
+  border-radius: 0.25rem;
+  font-size: 0.78rem;
+  font-weight: 600;
+  background-color: var(--accent-soft);
+  color: var(--accent-color);
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.sumsaar-article-body {
+  font-size: 1.05rem;
+  line-height: 1.72;
+  max-width: 72ch;
+}
+
+.modal-content,
+.offcanvas {
+  background-color: var(--panel-bg) !important;
+  color: var(--text-color) !important;
+  border-color: var(--panel-border) !important;
+}
+
+.modal-header,
+.modal-footer,
+.offcanvas-header {
+  border-color: var(--panel-border) !important;
+}
+
+.btn-close {
+  filter: var(--btn-close-filter);
+}
+
+.table {
+  --bs-table-bg: transparent;
+  --bs-table-color: var(--text-color);
+  --bs-table-border-color: var(--panel-border);
+  --bs-table-hover-bg: var(--bg-black-color);
+  --bs-table-hover-color: var(--text-color);
+}
