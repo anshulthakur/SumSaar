@@ -8,6 +8,7 @@ import {
   Col,
   Form,
   Modal,
+  Pagination,
   ProgressBar,
   Row,
   Tab,
@@ -23,6 +24,7 @@ import {
 import CachedSourceModal from './CachedSourceModal';
 import ClusterGraph from './ClusterGraph';
 import CronScheduleModal from './CronScheduleModal';
+import { ListFilterBar, ListPaginationBar } from './ListToolbar';
 
 export default function OpsConsole({
   stories,
@@ -34,6 +36,8 @@ export default function OpsConsole({
   onToggleFeedStatus,
   onTriggerFeedFetch,
   onAddSource,
+  onEditSource,
+  onDeleteSource,
   onUpdateClusterStatus,
   onAddArticleToCluster,
   onRemoveArticleFromCluster,
@@ -43,9 +47,19 @@ export default function OpsConsole({
   const [cachedSource, setCachedSource] = useState(null);
   const [editingSchedule, setEditingSchedule] = useState(null);
   const [inspectingFeed, setInspectingFeed] = useState(null);
+  const [inspectTab, setInspectTab] = useState('items');
+  const [sourceArticles, setSourceArticles] = useState([]);
+  const [sourceArticlesTotal, setSourceArticlesTotal] = useState(0);
+  const [srcQuery, setSrcQuery] = useState({ page: 1, sort: 'newest', dateFrom: '', dateTo: '', q: '' });
+  const [eventsTotal, setEventsTotal] = useState(0);
+  const [eventsQuery, setEventsQuery] = useState({ page: 1, sort: 'newest', dateFrom: '', dateTo: '', q: '' });
   const [workbenchView, setWorkbenchView] = useState('graph');
+  const [clusterSearch, setClusterSearch] = useState('');
+  const [clusterPage, setClusterPage] = useState(1);
+  const CLUSTERS_PER_PAGE = 6;
   const [analyticsTimeframe, setAnalyticsTimeframe] = useState('24h');
   const [showAddSource, setShowAddSource] = useState(false);
+  const [editingSourceId, setEditingSourceId] = useState(null);
   const [newSource, setNewSource] = useState({ name: '', source_type: 'rss', url: '', rate_limit_rpm: 30 });
   const [showAddToCluster, setShowAddToCluster] = useState(false);
   const [confirmAction, setConfirmAction] = useState(null);
@@ -82,7 +96,9 @@ export default function OpsConsole({
         ]);
         if (!active) return;
         setLiveOverview(ov);
-        if (Array.isArray(ev)) setLiveEvents(ev);
+        const evList = Array.isArray(ev) ? ev : ev?.results || [];
+        setLiveEvents(evList);
+        setEventsTotal(Array.isArray(ev) ? ev.length : ev?.count || evList.length);
         if (Array.isArray(cfg?.schedules) && cfg.schedules.length > 0) {
           setBeatConfigs(
             cfg.schedules.map((s) => ({
@@ -132,6 +148,76 @@ export default function OpsConsole({
   const notify = (msg) => {
     setActionBanner(msg);
     setTimeout(() => setActionBanner(null), 3500);
+  };
+
+  useEffect(() => {
+    if (!apiConnected) return;
+    api
+      .getEvents({
+        page: eventsQuery.page,
+        page_size: 15,
+        sort: eventsQuery.sort,
+        date_from: eventsQuery.dateFrom,
+        date_to: eventsQuery.dateTo,
+        q: eventsQuery.q,
+      })
+      .then((ev) => {
+        const list = Array.isArray(ev) ? ev : ev?.results || [];
+        setLiveEvents(list);
+        setEventsTotal(Array.isArray(ev) ? ev.length : ev?.count || list.length);
+      })
+      .catch(() => {});
+  }, [apiConnected, eventsQuery]);
+
+  const loadSourceModalData = (feed, queryParams) => {
+    if (!apiConnected || !feed) return;
+    Promise.all([
+      api.getSourceEvents(feed.id, { page_size: 20 }),
+      api.getSourceArticles(feed.id, {
+        page: queryParams.page,
+        page_size: 10,
+        sort: queryParams.sort,
+        date_from: queryParams.dateFrom,
+        date_to: queryParams.dateTo,
+        q: queryParams.q,
+      }),
+    ])
+      .then(([events, articles]) => {
+        const evList = Array.isArray(events) ? events : events?.results || [];
+        const artList = Array.isArray(articles) ? articles : articles?.results || [];
+        setInspectingFeed((prev) =>
+          prev && prev.id === feed.id
+            ? {
+                ...prev,
+                recent_events: evList.map((ev) => ({
+                  ts: new Date(ev.created_at).toLocaleString(),
+                  stage: ev.stage,
+                  outcome: ev.outcome,
+                  detail: ev.detail || ev.error_code || '—',
+                })),
+              }
+            : prev
+        );
+        setSourceArticles(artList);
+        setSourceArticlesTotal(Array.isArray(articles) ? artList.length : articles?.count || artList.length);
+      })
+      .catch(() => {});
+  };
+
+  useEffect(() => {
+    if (inspectingFeed) {
+      loadSourceModalData(inspectingFeed, srcQuery);
+    }
+  }, [srcQuery]);
+
+  const openSourceInspector = (feed, defaultTab = 'items') => {
+    const initialQ = { page: 1, sort: 'newest', dateFrom: '', dateTo: '', q: '' };
+    setInspectTab(defaultTab);
+    setSourceArticles([]);
+    setSourceArticlesTotal(0);
+    setSrcQuery(initialQ);
+    setInspectingFeed(feed);
+    loadSourceModalData(feed, initialQ);
   };
 
   return (
@@ -354,7 +440,15 @@ export default function OpsConsole({
                 <div className="small sumsaar-muted">
                   DB-backed `DataSource` registry with per-source rate limits
                 </div>
-                <Button size="sm" variant="primary" onClick={() => setShowAddSource(true)}>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  onClick={() => {
+                    setEditingSourceId(null);
+                    setNewSource({ name: '', source_type: 'rss', url: '', rate_limit_rpm: 30 });
+                    setShowAddSource(true);
+                  }}
+                >
                   <i className="bi bi-plus-lg me-1" />
                   Add Source
                 </Button>
@@ -375,7 +469,13 @@ export default function OpsConsole({
                   {feeds.map((feed) => (
                     <tr key={feed.id}>
                       <td>
-                        <div className="fw-semibold">{feed.name}</div>
+                        <div
+                          className="fw-semibold sumsaar-clickable"
+                          style={{ color: 'var(--accent-color)' }}
+                          onClick={() => openSourceInspector(feed, 'items')}
+                        >
+                          {feed.name}
+                        </div>
                         <div className="small sumsaar-muted">
                           {feed.status} · {feed.last_fetch}
                         </div>
@@ -421,9 +521,9 @@ export default function OpsConsole({
                           <Button
                             size="sm"
                             variant="outline-info"
-                            onClick={() => setInspectingFeed(feed)}
+                            onClick={() => openSourceInspector(feed, 'items')}
                           >
-                            Logs
+                            Explore
                           </Button>
                           <Button
                             size="sm"
@@ -450,6 +550,22 @@ export default function OpsConsole({
                           </Button>
                           <Button
                             size="sm"
+                            variant="outline-secondary"
+                            onClick={() => {
+                              setEditingSourceId(feed.id);
+                              setNewSource({
+                                name: feed.name,
+                                source_type: feed.source_type || 'rss',
+                                url: feed.url,
+                                rate_limit_rpm: feed.rate_limit_rpm || 30,
+                              });
+                              setShowAddSource(true);
+                            }}
+                          >
+                            Edit
+                          </Button>
+                          <Button
+                            size="sm"
                             variant="outline-danger"
                             onClick={() => {
                               if (feed.status === 'blacklisted') {
@@ -469,12 +585,35 @@ export default function OpsConsole({
                           >
                             {feed.status === 'blacklisted' ? 'Unban' : 'Blacklist'}
                           </Button>
+                          <Button
+                            size="sm"
+                            variant="danger"
+                            onClick={() =>
+                              setConfirmAction({
+                                title: 'Delete DataSource',
+                                message: `Permanently delete "${feed.name}" (${feed.url})? This cannot be undone.`,
+                                confirmLabel: 'Delete',
+                                onConfirm: () => {
+                                  onDeleteSource?.(feed.id);
+                                  notify(`Deleted DataSource "${feed.name}"`);
+                                },
+                              })
+                            }
+                          >
+                            <i className="bi bi-trash" />
+                          </Button>
                         </div>
                       </td>
                     </tr>
                   ))}
                 </tbody>
               </Table>
+              <ListPaginationBar
+                page={eventsQuery.page}
+                totalCount={liveEvents ? eventsTotal : MOCK_LLM_JOBS.length}
+                pageSize={15}
+                onPageChange={(page) => setEventsQuery((p) => ({ ...p, page }))}
+              />
             </Card.Body>
           </Card>
         </Tab>
@@ -511,31 +650,232 @@ export default function OpsConsole({
             <Col xs={12} lg={4}>
               <Card className="sumsaar-surface rounded-3">
                 <Card.Body>
-                  <Card.Title className="h6 fw-bold mb-3">Story Clusters</Card.Title>
-                  <div className="d-flex flex-column gap-2">
-                    {stories.map((s) => (
-                      <div
-                        key={s.cluster_id}
-                        className="p-2 rounded-2 sumsaar-clickable"
-                        onClick={() => setSelectedClusterId(s.cluster_id)}
-                        style={{
-                          backgroundColor:
-                            selectedStory?.cluster_id === s.cluster_id
-                              ? 'var(--accent-soft)'
-                              : 'var(--bg-black-color)',
-                          border: '1px solid var(--panel-border)',
-                        }}
-                      >
-                        <div className="d-flex justify-content-between small mb-1">
-                          <strong>Cluster #{s.cluster_id}</strong>
-                          <Badge bg={s.status === 'developing' ? 'warning' : 'success'} text={s.status === 'developing' ? 'dark' : undefined}>
-                            {s.status}
-                          </Badge>
+                  {(() => {
+                    const q = clusterSearch.trim().toLowerCase();
+                    const filteredClusters = stories.filter((s) => {
+                      if (!q) return true;
+                      useEffect(() => {
+    if (!apiConnected) return;
+    api
+      .getEvents({
+        page: eventsQuery.page,
+        page_size: 15,
+        sort: eventsQuery.sort,
+        date_from: eventsQuery.dateFrom,
+        date_to: eventsQuery.dateTo,
+        q: eventsQuery.q,
+      })
+      .then((ev) => {
+        const list = Array.isArray(ev) ? ev : ev?.results || [];
+        setLiveEvents(list);
+        setEventsTotal(Array.isArray(ev) ? ev.length : ev?.count || list.length);
+      })
+      .catch(() => {});
+  }, [apiConnected, eventsQuery]);
+
+  const loadSourceModalData = (feed, queryParams) => {
+    if (!apiConnected || !feed) return;
+    Promise.all([
+      api.getSourceEvents(feed.id, { page_size: 20 }),
+      api.getSourceArticles(feed.id, {
+        page: queryParams.page,
+        page_size: 10,
+        sort: queryParams.sort,
+        date_from: queryParams.dateFrom,
+        date_to: queryParams.dateTo,
+        q: queryParams.q,
+      }),
+    ])
+      .then(([events, articles]) => {
+        const evList = Array.isArray(events) ? events : events?.results || [];
+        const artList = Array.isArray(articles) ? articles : articles?.results || [];
+        setInspectingFeed((prev) =>
+          prev && prev.id === feed.id
+            ? {
+                ...prev,
+                recent_events: evList.map((ev) => ({
+                  ts: new Date(ev.created_at).toLocaleString(),
+                  stage: ev.stage,
+                  outcome: ev.outcome,
+                  detail: ev.detail || ev.error_code || '—',
+                })),
+              }
+            : prev
+        );
+        setSourceArticles(artList);
+        setSourceArticlesTotal(Array.isArray(articles) ? artList.length : articles?.count || artList.length);
+      })
+      .catch(() => {});
+  };
+
+  useEffect(() => {
+    if (inspectingFeed) {
+      loadSourceModalData(inspectingFeed, srcQuery);
+    }
+  }, [srcQuery]);
+
+  const openSourceInspector = (feed, defaultTab = 'items') => {
+    const initialQ = { page: 1, sort: 'newest', dateFrom: '', dateTo: '', q: '' };
+    setInspectTab(defaultTab);
+    setSourceArticles([]);
+    setSourceArticlesTotal(0);
+    setSrcQuery(initialQ);
+    setInspectingFeed(feed);
+    loadSourceModalData(feed, initialQ);
+  };
+
+  return (
+                        String(s.cluster_id).includes(q) ||
+                        (s.headline || '').toLowerCase().includes(q)
+                      );
+                    });
+                    const totalClusterPages = Math.max(
+                      1,
+                      Math.ceil(filteredClusters.length / CLUSTERS_PER_PAGE)
+                    );
+                    const safeClusterPage = Math.min(clusterPage, totalClusterPages);
+                    const pagedClusters = filteredClusters.slice(
+                      (safeClusterPage - 1) * CLUSTERS_PER_PAGE,
+                      safeClusterPage * CLUSTERS_PER_PAGE
+                    );
+
+                    useEffect(() => {
+    if (!apiConnected) return;
+    api
+      .getEvents({
+        page: eventsQuery.page,
+        page_size: 15,
+        sort: eventsQuery.sort,
+        date_from: eventsQuery.dateFrom,
+        date_to: eventsQuery.dateTo,
+        q: eventsQuery.q,
+      })
+      .then((ev) => {
+        const list = Array.isArray(ev) ? ev : ev?.results || [];
+        setLiveEvents(list);
+        setEventsTotal(Array.isArray(ev) ? ev.length : ev?.count || list.length);
+      })
+      .catch(() => {});
+  }, [apiConnected, eventsQuery]);
+
+  const loadSourceModalData = (feed, queryParams) => {
+    if (!apiConnected || !feed) return;
+    Promise.all([
+      api.getSourceEvents(feed.id, { page_size: 20 }),
+      api.getSourceArticles(feed.id, {
+        page: queryParams.page,
+        page_size: 10,
+        sort: queryParams.sort,
+        date_from: queryParams.dateFrom,
+        date_to: queryParams.dateTo,
+        q: queryParams.q,
+      }),
+    ])
+      .then(([events, articles]) => {
+        const evList = Array.isArray(events) ? events : events?.results || [];
+        const artList = Array.isArray(articles) ? articles : articles?.results || [];
+        setInspectingFeed((prev) =>
+          prev && prev.id === feed.id
+            ? {
+                ...prev,
+                recent_events: evList.map((ev) => ({
+                  ts: new Date(ev.created_at).toLocaleString(),
+                  stage: ev.stage,
+                  outcome: ev.outcome,
+                  detail: ev.detail || ev.error_code || '—',
+                })),
+              }
+            : prev
+        );
+        setSourceArticles(artList);
+        setSourceArticlesTotal(Array.isArray(articles) ? artList.length : articles?.count || artList.length);
+      })
+      .catch(() => {});
+  };
+
+  useEffect(() => {
+    if (inspectingFeed) {
+      loadSourceModalData(inspectingFeed, srcQuery);
+    }
+  }, [srcQuery]);
+
+  const openSourceInspector = (feed, defaultTab = 'items') => {
+    const initialQ = { page: 1, sort: 'newest', dateFrom: '', dateTo: '', q: '' };
+    setInspectTab(defaultTab);
+    setSourceArticles([]);
+    setSourceArticlesTotal(0);
+    setSrcQuery(initialQ);
+    setInspectingFeed(feed);
+    loadSourceModalData(feed, initialQ);
+  };
+
+  return (
+                      <>
+                        <div className="d-flex justify-content-between align-items-center mb-2">
+                          <Card.Title className="h6 fw-bold mb-0">
+                            Story Clusters ({filteredClusters.length})
+                          </Card.Title>
                         </div>
-                        <div className="small fw-semibold">{s.headline}</div>
-                      </div>
-                    ))}
-                  </div>
+                        <Form.Control
+                          size="sm"
+                          type="search"
+                          className="sumsaar-input mb-2"
+                          placeholder="Search cluster # or headline..."
+                          value={clusterSearch}
+                          onChange={(e) => {
+                            setClusterSearch(e.target.value);
+                            setClusterPage(1);
+                          }}
+                        />
+                        <div className="d-flex flex-column gap-2">
+                          {pagedClusters.map((s) => (
+                            <div
+                              key={s.cluster_id}
+                              className="p-2 rounded-2 sumsaar-clickable"
+                              onClick={() => setSelectedClusterId(s.cluster_id)}
+                              style={{
+                                backgroundColor:
+                                  selectedStory?.cluster_id === s.cluster_id
+                                    ? 'var(--accent-soft)'
+                                    : 'var(--bg-black-color)',
+                                border: '1px solid var(--panel-border)',
+                              }}
+                            >
+                              <div className="d-flex justify-content-between small mb-1">
+                                <strong>Cluster #{s.cluster_id}</strong>
+                                <Badge
+                                  bg={s.status === 'developing' ? 'warning' : 'success'}
+                                  text={s.status === 'developing' ? 'dark' : undefined}
+                                >
+                                  {s.status}
+                                </Badge>
+                              </div>
+                              <div className="small fw-semibold">{s.headline}</div>
+                            </div>
+                          ))}
+                        </div>
+                        {totalClusterPages > 1 && (
+                          <div className="d-flex justify-content-between align-items-center mt-3">
+                            <span className="small sumsaar-muted">
+                              Page {safeClusterPage}/{totalClusterPages}
+                            </span>
+                            <Pagination size="sm" className="mb-0">
+                              <Pagination.Prev
+                                disabled={safeClusterPage <= 1}
+                                onClick={() => setClusterPage((p) => Math.max(1, p - 1))}
+                              />
+                              <Pagination.Next
+                                disabled={safeClusterPage >= totalClusterPages}
+                                onClick={() =>
+                                  setClusterPage((p) => Math.min(totalClusterPages, p + 1))
+                                }
+                              />
+                            </Pagination>
+                          </div>
+                        )}
+                      </>
+                    );
+                  })()}
                 </Card.Body>
               </Card>
             </Col>
@@ -698,6 +1038,17 @@ export default function OpsConsole({
         <Tab eventKey="jobs" title="LLM Jobs">
           <Card className="sumsaar-surface rounded-3">
             <Card.Body>
+              <ListFilterBar
+                search={eventsQuery.q}
+                onSearchChange={(q) => setEventsQuery((p) => ({ ...p, q, page: 1 }))}
+                searchPlaceholder="Search event detail..."
+                sort={eventsQuery.sort}
+                onSortChange={(sort) => setEventsQuery((p) => ({ ...p, sort, page: 1 }))}
+                dateFrom={eventsQuery.dateFrom}
+                onDateFromChange={(dateFrom) => setEventsQuery((p) => ({ ...p, dateFrom, page: 1 }))}
+                dateTo={eventsQuery.dateTo}
+                onDateToChange={(dateTo) => setEventsQuery((p) => ({ ...p, dateTo, page: 1 }))}
+              />
               <Table responsive hover className="align-middle mb-0">
                 <thead>
                   <tr>
@@ -744,6 +1095,12 @@ export default function OpsConsole({
                   ))}
                 </tbody>
               </Table>
+              <ListPaginationBar
+                page={eventsQuery.page}
+                totalCount={liveEvents ? eventsTotal : MOCK_LLM_JOBS.length}
+                pageSize={15}
+                onPageChange={(page) => setEventsQuery((p) => ({ ...p, page }))}
+              />
             </Card.Body>
           </Card>
         </Tab>
@@ -796,6 +1153,12 @@ export default function OpsConsole({
                   ))}
                 </tbody>
               </Table>
+              <ListPaginationBar
+                page={eventsQuery.page}
+                totalCount={liveEvents ? eventsTotal : MOCK_LLM_JOBS.length}
+                pageSize={15}
+                onPageChange={(page) => setEventsQuery((p) => ({ ...p, page }))}
+              />
             </Card.Body>
           </Card>
         </Tab>
@@ -1167,35 +1530,149 @@ export default function OpsConsole({
               ))}
             </Row>
 
-            <h6 className="fw-bold small mb-2">Recent PipelineEvents</h6>
-            {inspectingFeed.recent_events.length === 0 ? (
-              <div className="small sumsaar-muted">No recent events recorded.</div>
-            ) : (
-              <Table size="sm" responsive className="mb-0">
-                <thead>
-                  <tr>
-                    <th>When</th>
-                    <th>Stage</th>
-                    <th>Outcome</th>
-                    <th>Detail</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {inspectingFeed.recent_events.map((ev, idx) => (
-                    <tr key={idx}>
-                      <td className="small sumsaar-muted">{ev.ts}</td>
-                      <td className="small font-monospace">{ev.stage}</td>
-                      <td>
-                        <Badge bg={ev.outcome === 'ok' ? 'success' : ev.outcome === 'dropped' ? 'warning' : 'danger'} text={ev.outcome === 'dropped' ? 'dark' : undefined}>
-                          {ev.outcome}
-                        </Badge>
-                      </td>
-                      <td className="small">{ev.detail}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </Table>
-            )}
+            <Tabs
+              activeKey={inspectTab}
+              onSelect={(k) => setInspectTab(k || 'items')}
+              className="mb-3"
+            >
+              <Tab eventKey="items" title={`Fetched Data (${sourceArticlesTotal})`}>
+                <ListFilterBar
+                  search={srcQuery.q}
+                  onSearchChange={(q) => setSrcQuery((p) => ({ ...p, q, page: 1 }))}
+                  searchPlaceholder="Filter by title or URL..."
+                  sort={srcQuery.sort}
+                  onSortChange={(sort) => setSrcQuery((p) => ({ ...p, sort, page: 1 }))}
+                  dateFrom={srcQuery.dateFrom}
+                  onDateFromChange={(dateFrom) => setSrcQuery((p) => ({ ...p, dateFrom, page: 1 }))}
+                  dateTo={srcQuery.dateTo}
+                  onDateToChange={(dateTo) => setSrcQuery((p) => ({ ...p, dateTo, page: 1 }))}
+                />
+                {sourceArticles.length === 0 ? (
+                  <div className="small sumsaar-muted py-2">
+                    No fetched RawArticles recorded for this source yet.
+                  </div>
+                ) : (
+                  <Table size="sm" responsive hover className="align-middle mb-0">
+                    <thead>
+                      <tr>
+                        <th>Title</th>
+                        <th>Fetched</th>
+                        <th className="text-end">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {sourceArticles.map((art) => (
+                        <tr key={art.id}>
+                          <td className="small fw-semibold">
+                            #{art.id} · {art.title || art.url}
+                            {art.is_archived && (
+                              <Badge bg="secondary" className="ms-2">
+                                Archived
+                              </Badge>
+                            )}
+                          </td>
+                          <td className="small sumsaar-muted">
+                            {new Date(art.fetched_at).toLocaleString()}
+                          </td>
+                          <td className="text-end">
+                            <div className="d-inline-flex gap-1">
+                              <Button
+                                size="sm"
+                                variant="outline-primary"
+                                onClick={() => {
+                                  api
+                                    .getRawArticle(art.id)
+                                    .then((full) => {
+                                      setCachedSource({
+                                        id: art.id,
+                                        raw_article_id: art.id,
+                                        source_type: full.source_type,
+                                        outlet: inspectingFeed.name,
+                                        title: full.source_data?.title || art.title,
+                                        url: full.url,
+                                        published_at: full.source_data?.date || '',
+                                        fetched_at: new Date(full.fetched_at).toLocaleString(),
+                                        l2_similarity: '—',
+                                        ner_entities: [],
+                                        cached_text: full.content || '',
+                                      });
+                                    })
+                                    .catch(() => {});
+                                }}
+                              >
+                                View Cached
+                              </Button>
+                              <Button
+                                as="a"
+                                href={art.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                size="sm"
+                                variant="outline-secondary"
+                              >
+                                Original <i className="bi bi-box-arrow-up-right" />
+                              </Button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </Table>
+                )}
+                <ListPaginationBar
+                  page={srcQuery.page}
+                  totalCount={sourceArticlesTotal}
+                  pageSize={10}
+                  onPageChange={(page) => setSrcQuery((p) => ({ ...p, page }))}
+                />
+              </Tab>
+
+              <Tab eventKey="logs" title={`Pipeline Logs (${inspectingFeed.recent_events.length})`}>
+                {inspectingFeed.recent_events.length === 0 ? (
+                  <div className="small sumsaar-muted py-2">No recent events recorded.</div>
+                ) : (
+                  <Table size="sm" responsive className="mb-0">
+                    <thead>
+                      <tr>
+                        <th>When</th>
+                        <th>Stage</th>
+                        <th>Outcome</th>
+                        <th>Detail</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {inspectingFeed.recent_events.map((ev, idx) => (
+                        <tr key={idx}>
+                          <td className="small sumsaar-muted">{ev.ts}</td>
+                          <td className="small font-monospace">{ev.stage}</td>
+                          <td>
+                            <Badge
+                              bg={
+                                ev.outcome === 'ok'
+                                  ? 'success'
+                                  : ev.outcome === 'dropped'
+                                  ? 'warning'
+                                  : 'danger'
+                              }
+                              text={ev.outcome === 'dropped' ? 'dark' : undefined}
+                            >
+                              {ev.outcome}
+                            </Badge>
+                          </td>
+                          <td className="small">{ev.detail}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </Table>
+                )}
+                <ListPaginationBar
+                  page={srcQuery.page}
+                  totalCount={sourceArticlesTotal}
+                  pageSize={10}
+                  onPageChange={(page) => setSrcQuery((p) => ({ ...p, page }))}
+                />
+              </Tab>
+            </Tabs>
           </Modal.Body>
         )}
         <Modal.Footer>
@@ -1205,9 +1682,18 @@ export default function OpsConsole({
         </Modal.Footer>
       </Modal>
 
-      <Modal show={showAddSource} onHide={() => setShowAddSource(false)} centered>
+      <Modal
+        show={showAddSource}
+        onHide={() => {
+          setShowAddSource(false);
+          setEditingSourceId(null);
+        }}
+        centered
+      >
         <Modal.Header closeButton>
-          <Modal.Title className="h5 fw-bold">Add DataSource</Modal.Title>
+          <Modal.Title className="h5 fw-bold">
+            {editingSourceId ? 'Edit DataSource' : 'Add DataSource'}
+          </Modal.Title>
         </Modal.Header>
         <Modal.Body>
           <Form className="d-flex flex-column gap-3">
@@ -1274,13 +1760,19 @@ export default function OpsConsole({
             size="sm"
             disabled={!newSource.name.trim() || !newSource.url.trim()}
             onClick={() => {
-              onAddSource?.(newSource);
-              notify(`Added DataSource "${newSource.name}"`);
+              if (editingSourceId) {
+                onEditSource?.(editingSourceId, newSource);
+                notify(`Updated DataSource "${newSource.name}"`);
+              } else {
+                onAddSource?.(newSource);
+                notify(`Added DataSource "${newSource.name}"`);
+              }
               setNewSource({ name: '', source_type: 'rss', url: '', rate_limit_rpm: 30 });
+              setEditingSourceId(null);
               setShowAddSource(false);
             }}
           >
-            Save Source
+            {editingSourceId ? 'Update Source' : 'Save Source'}
           </Button>
         </Modal.Footer>
       </Modal>

@@ -20,9 +20,9 @@ logger = logging.getLogger(__name__)
     retry_backoff=True,
     max_retries=3,
 )
-def fetch_articles_task():
-    """Celery task to fetch articles on the ingestion queue."""
-    return rss_main()
+def fetch_articles_task(source_id=None):
+    """Celery task to fetch articles on the ingestion queue (all active or single source)."""
+    return rss_main(source_id=source_id)
 
 
 @shared_task(

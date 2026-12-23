@@ -13,10 +13,22 @@ async function request(path, options = {}) {
   return res.json();
 }
 
+function toQuery(params = {}) {
+  const qs = new URLSearchParams();
+  Object.entries(params).forEach(([k, v]) => {
+    if (v !== undefined && v !== null && String(v).trim() !== '') {
+      qs.set(k, String(v).trim());
+    }
+  });
+  const str = qs.toString();
+  return str ? `?${str}` : '';
+}
+
 export const api = {
   health: () => request('/health/'),
-  getArticles: () => request('/articles/'),
+  getArticles: (params) => request(`/articles/${toQuery(params)}`),
   searchArticles: (q) => request(`/search/?q=${encodeURIComponent(q)}`),
+  getRawArticles: (params) => request(`/raw-articles/${toQuery(params)}`),
   getRawArticle: (id) => request(`/raw-articles/${id}/`),
   getPipelineOverview: () => request('/pipeline/'),
   getSources: () => request('/sources/'),
@@ -24,8 +36,11 @@ export const api = {
     request('/sources/', { method: 'POST', body: JSON.stringify(payload) }),
   updateSource: (id, payload) =>
     request(`/sources/${id}/`, { method: 'PATCH', body: JSON.stringify(payload) }),
+  deleteSource: (id) => request(`/sources/${id}/`, { method: 'DELETE' }),
   fetchSource: (id) => request(`/sources/${id}/fetch/`, { method: 'POST' }),
-  getEvents: () => request('/events/'),
+  getSourceEvents: (id, params) => request(`/sources/${id}/events/${toQuery(params)}`),
+  getSourceArticles: (id, params) => request(`/sources/${id}/articles/${toQuery(params)}`),
+  getEvents: (params) => request(`/events/${toQuery(params)}`),
   getKeywordAnalytics: (tf = '24h') =>
     request(`/analytics/keywords/?timeframe=${encodeURIComponent(tf)}`),
   getConfig: () => request('/config/'),

@@ -187,9 +187,12 @@ def ingest_source(source: DataSource, max_entries: int = 25) -> int:
     return ingested_count
 
 
-def main(max_entries: int = 25) -> int:
-    """Poll all active, non-blacklisted DB DataSources."""
-    sources = DataSource.objects.filter(is_active=True, is_blacklisted=False)
+def main(max_entries: int = 25, source_id: Optional[int] = None) -> int:
+    """Poll active, non-blacklisted DB DataSources (or a single source if source_id is given)."""
+    if source_id is not None:
+        sources = DataSource.objects.filter(pk=source_id, is_blacklisted=False)
+    else:
+        sources = DataSource.objects.filter(is_active=True, is_blacklisted=False)
     total = 0
     for source in sources:
         try:

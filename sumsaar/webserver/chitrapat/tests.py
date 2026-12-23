@@ -127,10 +127,10 @@ class APIEndpointTests(TestCase):
         )
 
     def test_articles_and_raw_endpoints(self):
-        res_list = self.client.get('/api/articles/')
+        res_list = self.client.get('/api/articles/?sort=newest')
         self.assertEqual(res_list.status_code, status.HTTP_200_OK)
-        self.assertEqual(len(res_list.data), 1)
-        self.assertEqual(res_list.data[0]['headline'], self.article.headline)
+        self.assertEqual(res_list.data['count'], 1)
+        self.assertEqual(res_list.data['results'][0]['headline'], self.article.headline)
 
         res_detail = self.client.get(f'/api/articles/{self.article.id}/')
         self.assertEqual(res_detail.status_code, status.HTTP_200_OK)
@@ -181,6 +181,10 @@ class APIEndpointTests(TestCase):
         )
         self.assertEqual(res_patch.status_code, status.HTTP_200_OK)
         self.assertFalse(res_patch.data['is_active'])
+
+        res_delete = self.client.delete(f'/api/sources/{src_id}/')
+        self.assertEqual(res_delete.status_code, status.HTTP_204_NO_CONTENT)
+        self.assertFalse(DataSource.objects.filter(pk=src_id).exists())
 
         # Cluster status & manual add/remove item
         res_settle = self.client.post(f'/api/clusters/{self.cluster.id}/settled/')

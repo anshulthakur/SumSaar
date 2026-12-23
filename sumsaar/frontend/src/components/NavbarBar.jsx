@@ -9,6 +9,7 @@ import {
   Navbar,
   Offcanvas,
 } from 'react-bootstrap';
+import SumSaarLogo from './SumSaarLogo';
 
 export default function NavbarBar({
   activeMode,
@@ -40,13 +41,7 @@ export default function NavbarBar({
           className="fw-bold d-flex align-items-center gap-2"
           style={{ color: 'var(--text-color)' }}
         >
-          <span
-            className="d-inline-flex align-items-center justify-content-center rounded-2 px-2 py-1"
-            style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent-color)' }}
-          >
-            <i className="bi bi-layers-half" />
-          </span>
-          <span>SumSaar</span>
+          <SumSaarLogo />
           <Badge
             bg={apiConnected ? 'success' : 'secondary'}
             className="fw-normal d-none d-sm-inline"

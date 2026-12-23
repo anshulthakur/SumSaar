@@ -20,21 +20,32 @@ export default function ReaderFeed({
 }) {
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(4);
+  const [sortOrder, setSortOrder] = useState('newest');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
 
-  const filtered = stories.filter((s) => {
-    if (excludedTopics.some((t) => s.topics.includes(t))) return false;
-    if (selectedTopic !== 'All' && !s.topics.includes(selectedTopic)) return false;
-    if (statusFilter !== 'all' && s.status !== statusFilter) return false;
-    if (feedMode === 'following' && !s.following && !s.topics.some((t) => followedTopics.includes(t))) {
-      return false;
-    }
-    if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase();
-      const hay = `${s.headline} ${s.summary} ${s.topics.join(' ')}`.toLowerCase();
-      return hay.includes(q);
-    }
-    return true;
-  });
+  const filtered = stories
+    .filter((s) => {
+      if (excludedTopics.some((t) => s.topics.includes(t))) return false;
+      if (selectedTopic !== 'All' && !s.topics.includes(selectedTopic)) return false;
+      if (statusFilter !== 'all' && s.status !== statusFilter) return false;
+      if (feedMode === 'following' && !s.following && !s.topics.some((t) => followedTopics.includes(t))) {
+        return false;
+      }
+      if (dateFrom && s.updated_iso && s.updated_iso.slice(0, 10) < dateFrom) return false;
+      if (dateTo && s.updated_iso && s.updated_iso.slice(0, 10) > dateTo) return false;
+      if (searchQuery.trim()) {
+        const q = searchQuery.toLowerCase();
+        const hay = `${s.headline} ${s.summary} ${s.topics.join(' ')}`.toLowerCase();
+        return hay.includes(q);
+      }
+      return true;
+    })
+    .sort((a, b) => {
+      if (sortOrder === 'oldest') return (a.id || 0) - (b.id || 0);
+      if (sortOrder === 'sources') return (b.sources?.length || 0) - (a.sources?.length || 0);
+      return (b.id || 0) - (a.id || 0);
+    });
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
   const safePage = Math.min(currentPage, totalPages);
@@ -43,7 +54,7 @@ export default function ReaderFeed({
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [selectedTopic, statusFilter, feedMode, searchQuery, pageSize]);
+  }, [selectedTopic, statusFilter, feedMode, searchQuery, pageSize, sortOrder, dateFrom, dateTo]);
 
   return (
     <div>
@@ -65,8 +76,38 @@ export default function ReaderFeed({
           </ButtonGroup>
         </Col>
 
-        <Col xs={12} md="auto" className="ms-md-auto">
-          <ButtonGroup size="sm" className="w-100 w-md-auto">
+        <Col xs={12} md="auto" className="ms-md-auto d-flex flex-wrap gap-2">
+          <Form.Select
+            size="sm"
+            className="sumsaar-input"
+            style={{ width: 'auto' }}
+            value={sortOrder}
+            onChange={(e) => setSortOrder(e.target.value)}
+            aria-label="Sort stories"
+          >
+            <option value="newest">Newest First</option>
+            <option value="oldest">Oldest First</option>
+            <option value="sources">Most Sources</option>
+          </Form.Select>
+          <Form.Control
+            size="sm"
+            type="date"
+            className="sumsaar-input"
+            style={{ width: 'auto' }}
+            value={dateFrom}
+            onChange={(e) => setDateFrom(e.target.value)}
+            title="From date"
+          />
+          <Form.Control
+            size="sm"
+            type="date"
+            className="sumsaar-input"
+            style={{ width: 'auto' }}
+            value={dateTo}
+            onChange={(e) => setDateTo(e.target.value)}
+            title="To date"
+          />
+          <ButtonGroup size="sm">
             {['all', 'developing', 'settled'].map((st) => (
               <Button
                 key={st}

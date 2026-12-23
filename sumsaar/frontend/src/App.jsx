@@ -75,19 +75,15 @@ export default function App() {
         if (!active) return;
         setApiConnected(true);
         const [articlesRes, sourcesRes, rawRes] = await Promise.all([
-          api.getArticles(),
+          api.getArticles({ page_size: 50 }),
           api.getSources(),
-          fetch(
-            `${
-              import.meta.env.VITE_API_BASE_URL ||
-              `http://${window.location.hostname}:8010/api`
-            }/raw-articles/`
-          ).then((r) => (r.ok ? r.json() : [])),
+          api.getRawArticles({ page_size: 50 }).catch(() => ({ results: [] })),
         ]);
         if (!active) return;
-        if (Array.isArray(articlesRes)) {
+        const articlesList = Array.isArray(articlesRes) ? articlesRes : articlesRes?.results || [];
+        if (Array.isArray(articlesList)) {
           setStories(
-            articlesRes.map((a) => ({
+            articlesList.map((a) => ({
               id: a.id,
               cluster_id: a.cluster_id,
               headline: a.headline,
@@ -95,6 +91,7 @@ export default function App() {
               topics: ['General'],
               status: a.status || 'developing',
               updated_at: new Date(a.updated_at).toLocaleString(),
+              updated_iso: a.updated_at,
               read_time: '3 min read',
               likes: 0,
               bookmarked: false,
@@ -126,21 +123,23 @@ export default function App() {
               source_type: s.source_type,
               url: s.url,
               status: s.is_blacklisted ? 'blacklisted' : s.is_active ? 'active' : 'paused',
-              health: s.is_blacklisted ? 'failing' : 'healthy',
+              health: s.health || (s.is_blacklisted ? 'failing' : 'healthy'),
               last_fetch: s.last_watermark ? new Date(s.last_watermark).toLocaleString() : 'Never',
-              avg_latency_ms: 0,
-              items_24h: 0,
-              failures: 0,
-              stage_counts: { fetch_ok: 0, fetch_err: 0, staged_ok: 0, extract_drop: 0, dup_drop: 0, playwright_fallback: 0, clustered: 0, llm_err: 0 },
-              error_breakdown: [],
+              avg_latency_ms: s.avg_latency_ms || 0,
+              items_24h: s.stage_counts?.staged_ok || 0,
+              failures: s.stage_counts?.fetch_err || 0,
+              rate_limit_rpm: s.rate_limit_rpm || 30,
+              stage_counts: s.stage_counts || { fetch_ok: 0, fetch_err: 0, staged_ok: 0, extract_drop: 0, dup_drop: 0, playwright_fallback: 0, clustered: 0, llm_err: 0 },
+              error_breakdown: s.error_breakdown || [],
               last_error: null,
               recent_events: [],
             }))
           );
         }
-        if (Array.isArray(rawRes)) {
+        const rawList = Array.isArray(rawRes) ? rawRes : rawRes?.results || [];
+        if (Array.isArray(rawList)) {
           setUnclustered(
-            rawRes.map((r) => ({
+            rawList.map((r) => ({
               id: r.id,
               raw_article_id: r.id,
               source_type: r.source_type || 'rss',
@@ -216,6 +215,14 @@ export default function App() {
       },
       ...prev,
     ]);
+  };
+
+  const handleEditSource = (feedId, updated) => {
+    setFeeds((prev) => prev.map((f) => (f.id === feedId ? { ...f, ...updated } : f)));
+  };
+
+  const handleDeleteSource = (feedId) => {
+    setFeeds((prev) => prev.filter((f) => f.id !== feedId));
   };
 
   const handleAddArticleToCluster = (clusterId, rawArticle) => {
@@ -337,6 +344,14 @@ export default function App() {
             onAddSource={(newFeed) => {
               handleAddSource(newFeed);
               if (apiConnected) api.createSource(newFeed).catch(() => {});
+            }}
+            onEditSource={(feedId, updated) => {
+              handleEditSource(feedId, updated);
+              if (apiConnected) api.updateSource(feedId, updated).catch(() => {});
+            }}
+            onDeleteSource={(feedId) => {
+              handleDeleteSource(feedId);
+              if (apiConnected) api.deleteSource(feedId).catch(() => {});
             }}
             onUpdateClusterStatus={(clusterId, newStatus) => {
               handleUpdateClusterStatus(clusterId, newStatus);

@@ -22,9 +22,11 @@ from chitrapat.models import (
 from chitrapat.serializers import (
     DataSourceSerializer,
     PipelineEventSerializer,
+    RawArticleListSerializer,
     RuntimeConfigSerializer,
 )
 from chitrapat.tasks import fetch_articles_task, resynthesize_developing_clusters
+from .pagination import StandardResultsPagination, apply_date_and_sort
 
 
 class OpsPermission(permissions.BasePermission):
@@ -105,7 +107,7 @@ class DataSourceFetchView(APIView):
 
     def post(self, request, pk):
         source = get_object_or_404(DataSource, pk=pk)
-        fetch_articles_task.delay()
+        fetch_articles_task.delay(source_id=source.id)
         return Response(
             {'status': 'ok', 'message': f'Queued fetch for {source.name}.'},
             status=status.HTTP_202_ACCEPTED,
@@ -113,21 +115,63 @@ class DataSourceFetchView(APIView):
 
 
 class DataSourceEventsView(generics.ListAPIView):
-    """List recent PipelineEvents for a specific DataSource."""
+    """List PipelineEvents for a specific DataSource with pagination, date range & sort."""
 
     permission_classes = [OpsPermission]
     serializer_class = PipelineEventSerializer
+    pagination_class = StandardResultsPagination
 
     def get_queryset(self):
-        return PipelineEvent.objects.filter(feed_id=self.kwargs['pk']).order_by('-created_at')[:50]
+        qs = PipelineEvent.objects.filter(feed_id=self.kwargs['pk'])
+        return apply_date_and_sort(
+            qs,
+            self.request,
+            date_field='created_at',
+            allowed_sorts={'newest': '-created_at', 'oldest': 'created_at'},
+            default_sort='-created_at',
+        )
+
+
+class DataSourceArticlesView(generics.ListAPIView):
+    """List RawArticles fetched from a specific DataSource with pagination, date range & sort."""
+
+    permission_classes = [OpsPermission]
+    serializer_class = RawArticleListSerializer
+    pagination_class = StandardResultsPagination
+
+    def get_queryset(self):
+        qs = RawArticle.objects.filter(source_data__feed_id=self.kwargs['pk'])
+        q = (self.request.query_params.get('q') or '').strip()
+        if q:
+            qs = qs.filter(url__icontains=q) | qs.filter(source_data__title__icontains=q)
+        return apply_date_and_sort(
+            qs,
+            self.request,
+            date_field='fetched_at',
+            allowed_sorts={'newest': '-fetched_at', 'oldest': 'fetched_at'},
+            default_sort='-fetched_at',
+        )
 
 
 class PipelineEventListView(generics.ListAPIView):
-    """List recent PipelineEvents for the LLM Job Monitor."""
+    """List PipelineEvents for the LLM Job Monitor with pagination, date range & sort."""
 
     permission_classes = [OpsPermission]
-    queryset = PipelineEvent.objects.order_by('-created_at')[:50]
     serializer_class = PipelineEventSerializer
+    pagination_class = StandardResultsPagination
+
+    def get_queryset(self):
+        qs = PipelineEvent.objects.all()
+        q = (self.request.query_params.get('q') or '').strip()
+        if q:
+            qs = qs.filter(detail__icontains=q)
+        return apply_date_and_sort(
+            qs,
+            self.request,
+            date_field='created_at',
+            allowed_sorts={'newest': '-created_at', 'oldest': 'created_at'},
+            default_sort='-created_at',
+        )
 
 
 class ClusterActionView(APIView):

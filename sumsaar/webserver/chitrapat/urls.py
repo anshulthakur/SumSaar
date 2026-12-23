@@ -16,6 +16,7 @@ urlpatterns = [
     path('api/sources/<int:pk>/', views.DataSourceDetailView.as_view(), name='source_detail'),
     path('api/sources/<int:pk>/fetch/', views.DataSourceFetchView.as_view(), name='source_fetch'),
     path('api/sources/<int:pk>/events/', views.DataSourceEventsView.as_view(), name='source_events'),
+    path('api/sources/<int:pk>/articles/', views.DataSourceArticlesView.as_view(), name='source_articles'),
     path('api/events/', views.PipelineEventListView.as_view(), name='event_list'),
     path('api/clusters/<int:pk>/items/', views.ClusterItemsView.as_view(), name='cluster_items'),
     path('api/clusters/<int:pk>/<str:action>/', views.ClusterActionView.as_view(), name='cluster_action'),

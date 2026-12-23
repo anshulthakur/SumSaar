@@ -8,6 +8,7 @@ from .health import HealthCheckView
 from .operations import (
     ClusterActionView,
     ClusterItemsView,
+    DataSourceArticlesView,
     DataSourceDetailView,
     DataSourceEventsView,
     DataSourceFetchView,
@@ -23,6 +24,7 @@ from .search import HybridSearchView
 __all__ = [
     'ClusterActionView',
     'ClusterItemsView',
+    'DataSourceArticlesView',
     'DataSourceDetailView',
     'DataSourceEventsView',
     'DataSourceFetchView',
