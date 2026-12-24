@@ -1,7 +1,14 @@
+from datetime import timedelta
+from io import StringIO
 import tempfile
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+from django.contrib.auth.models import User
+from django.contrib.postgres.search import SearchVector
+from django.core.management import call_command
 from django.test import TestCase
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APIClient
 
@@ -15,10 +22,14 @@ from chitrapat.models import (
     StoryCluster,
     SynthesizedArticle,
 )
+from chitrapat.tasks import archive_expired_raw_articles, resynthesize_developing_clusters
 from sumsaar.ingestion.images import extract_lead_image
 from sumsaar.ingestion.storage import LocalCompressedStorage
-from sumsaar.llm import LLM, LLMArticle
-from sumsaar.rss import parse_date_utc
+from sumsaar.llm import FactExtractorOutput, FactItem, LLM, LLMArticle
+from sumsaar.nlp.verifier import verify_event_match
+from sumsaar.pipeline import process_incoming_article
+from sumsaar.rss import ingest_source, parse_date_utc
+from sumsaar.search import hybrid_search
 
 
 class ModelAndStorageTests(TestCase):
@@ -127,24 +138,58 @@ class APIEndpointTests(TestCase):
         )
 
     def test_articles_and_raw_endpoints(self):
-        res_list = self.client.get('/api/articles/?sort=newest')
+        res_list = self.client.get('/api/articles/?sort=last_modified')
         self.assertEqual(res_list.status_code, status.HTTP_200_OK)
         self.assertEqual(res_list.data['count'], 1)
         self.assertEqual(res_list.data['results'][0]['headline'], self.article.headline)
 
+        # Create a second article, then touch the first article so it is last_modified
+        c2 = StoryCluster.objects.create(title='Newer Cluster', status='developing')
+        a2 = SynthesizedArticle.objects.create(cluster=c2, headline='Newer Added', content='Body 2')
+        SynthesizedArticle.objects.filter(pk=self.article.id).update(
+            updated_at=timezone.now() + timedelta(minutes=5)
+        )
+        res_mod = self.client.get('/api/articles/?sort=last_modified')
+        self.assertEqual(res_mod.data['results'][0]['id'], self.article.id)
+        res_new = self.client.get('/api/articles/?sort=newest')
+        self.assertEqual(res_new.data['results'][0]['id'], a2.id)
+
+        ClusterEntity.objects.create(cluster=c2, entity='Israel', entity_type='GPE')
+        res_topic = self.client.get('/api/articles/?topic=Israel')
+        self.assertEqual(res_topic.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_topic.data['count'], 1)
+        self.assertEqual(res_topic.data['results'][0]['id'], a2.id)
+
         res_detail = self.client.get(f'/api/articles/{self.article.id}/')
         self.assertEqual(res_detail.status_code, status.HTTP_200_OK)
         self.assertEqual(res_detail.data['cluster_id'], self.cluster.id)
+        self.assertEqual(res_detail.data['source_details'][0]['raw_article_id'], self.raw.id)
+        self.assertEqual(res_detail.data['source_details'][0]['title'], 'Source 1')
 
         res_raw = self.client.get(f'/api/raw-articles/{self.raw.id}/')
         self.assertEqual(res_raw.status_code, status.HTTP_200_OK)
         self.assertEqual(res_raw.data['content'], 'Full article body')
 
     def test_pipeline_overview_and_fetch_trigger(self):
-        res_pipe = self.client.get('/api/pipeline/')
+        with patch(
+            'chitrapat.views.operations._probe_llm_hardware',
+            return_value={
+                'backend': 'openai_compatible',
+                'status': 'unknown',
+                'compute_mode': 'cpu_or_remote',
+                'vram_used_gb': None,
+                'ram_used_gb': None,
+                'loaded_models': [],
+            },
+        ):
+            res_pipe = self.client.get('/api/pipeline/')
         self.assertEqual(res_pipe.status_code, status.HTTP_200_OK)
         self.assertEqual(res_pipe.data['raw_articles'], 1)
         self.assertEqual(res_pipe.data['synthesized_articles'], 1)
+        self.assertEqual(res_pipe.data['hardware_and_models']['embedder_device'], 'cpu')
+        self.assertEqual(
+            res_pipe.data['hardware_and_models']['llm']['compute_mode'], 'cpu_or_remote'
+        )
 
         with patch('chitrapat.views.operations.fetch_articles_task.delay') as mock_delay:
             res_fetch = self.client.post('/api/fetch-articles/')
@@ -218,3 +263,283 @@ class APIEndpointTests(TestCase):
         self.assertEqual(
             RuntimeConfig.objects.get(key='RAW_ARTICLE_RETENTION_DAYS').value, 10
         )
+
+    def test_bulk_source_actions_and_cluster_lead_image_split_merge(self):
+        ds1 = DataSource.objects.create(
+            name='Feed A', url='https://a.example.com/rss', source_type='rss'
+        )
+        res_pause = self.client.post(
+            '/api/sources/bulk/', {'ids': [ds1.id], 'action': 'pause'}, format='json'
+        )
+        self.assertEqual(res_pause.status_code, status.HTTP_200_OK)
+        ds1.refresh_from_db()
+        self.assertFalse(ds1.is_active)
+
+        res_img = self.client.post(
+            f'/api/clusters/{self.cluster.id}/lead-image/',
+            {'lead_image': {'url': 'https://img.example.com/1.jpg', 'is_representational': False}},
+            format='json',
+        )
+        self.assertEqual(res_img.status_code, status.HTTP_200_OK)
+        self.article.refresh_from_db()
+        self.assertEqual(self.article.lead_image['url'], 'https://img.example.com/1.jpg')
+
+        self.article.sources = ['https://example.com/1', 'https://example.com/2']
+        self.article.save(update_fields=['sources'])
+        res_split = self.client.post(
+            f'/api/clusters/{self.cluster.id}/split/',
+            {'urls': ['https://example.com/2']},
+            format='json',
+        )
+        self.assertEqual(res_split.status_code, status.HTTP_200_OK)
+        new_cid = res_split.data['new_cluster_id']
+
+        res_merge = self.client.post(
+            f'/api/clusters/{self.cluster.id}/merge/',
+            {'source_cluster_id': new_cid},
+            format='json',
+        )
+        self.assertEqual(res_merge.status_code, status.HTTP_200_OK)
+        self.assertEqual(StoryCluster.objects.get(pk=new_cid).status, 'archived')
+
+    def test_auth_preferences_and_interactions(self):
+        User.objects.create_user(username='reader1', password='secret123')
+        res_login = self.client.post(
+            '/api/auth/login/', {'username': 'reader1', 'password': 'secret123'}, format='json'
+        )
+        self.assertEqual(res_login.status_code, status.HTTP_200_OK)
+
+        res_prefs = self.client.put(
+            '/api/preferences/',
+            {'followed_topics': ['AI & Tech'], 'excluded_topics': ['Sports']},
+            format='json',
+        )
+        self.assertEqual(res_prefs.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_prefs.data['followed_topics'], ['AI & Tech'])
+
+        res_like = self.client.post(
+            f'/api/articles/{self.article.id}/interact/',
+            {'interaction_type': 'like'},
+            format='json',
+        )
+        self.assertEqual(res_like.status_code, status.HTTP_200_OK)
+        self.assertTrue(res_like.data['active'])
+
+
+class PipelineAndSearchIntegrationTests(TestCase):
+    def test_hybrid_search_postgres_rrf(self):
+        cluster = StoryCluster.objects.create(title='Battery Grid')
+        art = SynthesizedArticle.objects.create(
+            cluster=cluster,
+            headline='Battery Storage Expands to 4.2 GW',
+            content='Grid operators deployed 4.2 GW of LFP battery storage.',
+            sources=['https://example.com/grid'],
+        )
+        SynthesizedArticle.objects.filter(pk=art.pk).update(
+            search_vector=SearchVector('headline', 'content')
+        )
+        vec = [0.01] * 384
+        ArticleVector.objects.create(article=art, embedding=vec)
+
+        with patch('sumsaar.search.embed_text', return_value=vec):
+            hits = hybrid_search('battery storage')
+            self.assertEqual(len(hits), 1)
+            self.assertEqual(hits[0]['article'].id, art.id)
+            self.assertGreater(hits[0]['rrf_score'], 0)
+
+    def test_verify_event_match_rejects_location_conflict(self):
+        with patch(
+            'sumsaar.nlp.verifier.extract_entities',
+            side_effect=[[('new delhi', 'GPE')], [('mumbai', 'GPE')]],
+        ):
+            passed, details = verify_event_match('Flood in New Delhi', 'Flood in Mumbai')
+            self.assertFalse(passed)
+            self.assertEqual(details['reason'], 'location_conflict')
+
+    def test_process_incoming_article_creates_and_merges(self):
+        raw1 = RawArticle.objects.create(
+            url='https://example.com/new-1',
+            source_type='rss',
+            source_data={'title': 'Solar Tender', 'content': 'State clears 2 GW solar tender.'},
+        )
+        vec = [0.02] * 384
+        with (
+            patch('sumsaar.pipeline.embed_text', return_value=vec),
+            patch('sumsaar.pipeline.extract_entities', return_value=[('2 gw', 'QUANTITY')]),
+            patch(
+                'sumsaar.pipeline.Summarizer.generate',
+                return_value=LLMArticle(
+                    title='State Clears 2 GW Solar Tender',
+                    content='Officials approved a 2 GW solar tender.',
+                    keywords=['Energy', 'Policy'],
+                    facts_timeline=[FactItem(entity='Capacity', value='2 GW')],
+                ),
+            ),
+        ):
+            process_incoming_article(raw1.id)
+
+        self.assertEqual(StoryCluster.objects.count(), 1)
+        art = SynthesizedArticle.objects.first()
+        self.assertEqual(art.topics, ['Energy', 'Policy'])
+
+        raw2 = RawArticle.objects.create(
+            url='https://example.com/update-2',
+            source_type='rss',
+            source_data={'title': 'Solar Tender Raised', 'content': 'Tender raised to 2.5 GW.'},
+        )
+        with (
+            patch('sumsaar.pipeline.embed_text', return_value=vec),
+            patch('sumsaar.pipeline.verify_event_match', return_value=(True, {'rerank_score': 0.9})),
+            patch('sumsaar.pipeline.extract_entities', return_value=[('2.5 gw', 'QUANTITY')]),
+            patch(
+                'sumsaar.pipeline.FactExtractor.generate',
+                return_value=FactExtractorOutput(
+                    facts=[FactItem(entity='Capacity', value='2.5 GW')]
+                ),
+            ),
+            patch(
+                'sumsaar.pipeline.StoryUpdater.generate',
+                return_value=LLMArticle(
+                    title='State Raises Solar Tender to 2.5 GW',
+                    content='Officials raised the solar tender to 2.5 GW.',
+                    keywords=['Energy'],
+                    facts_timeline=[
+                        FactItem(entity='Capacity', value='2.5 GW', conflict_resolved=True)
+                    ],
+                ),
+            ),
+        ):
+            process_incoming_article(raw2.id)
+
+        art.refresh_from_db()
+        self.assertEqual(len(art.sources), 2)
+        self.assertEqual(art.headline, 'State Raises Solar Tender to 2.5 GW')
+
+    def test_archive_expired_raw_articles_task(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            storage = LocalCompressedStorage(base_dir=tmpdir)
+            old_raw = RawArticle.objects.create(
+                url='https://example.com/old',
+                source_type='rss',
+                source_data={'title': 'Old News', 'content': 'Archived long text'},
+            )
+            RawArticle.objects.filter(pk=old_raw.pk).update(
+                fetched_at=timezone.now() - timedelta(days=10)
+            )
+            with patch('chitrapat.tasks.get_storage_backend', return_value=storage):
+                count = archive_expired_raw_articles()
+            self.assertEqual(count, 1)
+            old_raw.refresh_from_db()
+            self.assertTrue(old_raw.is_archived)
+            with patch('chitrapat.models.ingestion.get_storage_backend', return_value=storage):
+                self.assertEqual(old_raw.get_content(), 'Archived long text')
+
+    def test_ingest_source_rss_watermark_and_rate_limit(self):
+        src = DataSource.objects.create(
+            name='Example RSS',
+            url='https://example.com/rss.xml',
+            source_type='rss',
+            rate_limit_rpm=30,
+            last_watermark=parse_date_utc('2026-04-10T10:00:00Z'),
+        )
+        old_entry = SimpleNamespace(
+            link='https://example.com/old-item',
+            title='Stale Item',
+            published='2026-04-10T09:00:00Z',
+            summary='Short summary',
+            get=lambda k, d=None: [],
+        )
+        new_entry = SimpleNamespace(
+            link='https://example.com/new-item',
+            title='Fresh Breaking Item',
+            published='2026-04-10T12:00:00Z',
+            summary='Detailed news content ' * 20,
+            get=lambda k, d=None: [],
+        )
+        fake_feed = SimpleNamespace(bozo=False, entries=[old_entry, new_entry])
+        limiter_ok = MagicMock()
+        limiter_ok.acquire.return_value = True
+
+        with (
+            patch('sumsaar.rss.get_rate_limiter', return_value=limiter_ok),
+            patch('sumsaar.rss.feedparser.parse', return_value=fake_feed),
+            patch('sumsaar.rss.current_app.send_task') as mock_send,
+        ):
+            count = ingest_source(src)
+
+        self.assertEqual(count, 1)
+        self.assertEqual(RawArticle.objects.filter(url='https://example.com/new-item').count(), 1)
+        self.assertEqual(RawArticle.objects.filter(url='https://example.com/old-item').count(), 0)
+        mock_send.assert_called_once()
+        src.refresh_from_db()
+        self.assertEqual(src.last_watermark, parse_date_utc('2026-04-10T12:00:00Z'))
+
+        limiter_blocked = MagicMock()
+        limiter_blocked.acquire.return_value = False
+        with patch('sumsaar.rss.get_rate_limiter', return_value=limiter_blocked):
+            self.assertEqual(ingest_source(src), 0)
+        self.assertTrue(
+            PipelineEvent.objects.filter(feed_id=src.id, error_code='rate_limited').exists()
+        )
+
+    def test_resynthesize_developing_clusters_targeted_and_all(self):
+        c1 = StoryCluster.objects.create(status='developing')
+        c2 = StoryCluster.objects.create(status='developing')
+        a1 = SynthesizedArticle.objects.create(
+            cluster=c1,
+            headline='Initial C1',
+            content='Old body 1',
+            facts_timeline=[{'entity': 'Rate', 'value': '5%'}],
+        )
+        a2 = SynthesizedArticle.objects.create(
+            cluster=c2,
+            headline='Initial C2',
+            content='Old body 2',
+            facts_timeline=[{'entity': 'Rate', 'value': '6%'}],
+        )
+        with patch(
+            'chitrapat.tasks.Summarizer.generate',
+            return_value=LLMArticle(title='Updated Title', content='Updated Body'),
+        ):
+            self.assertEqual(resynthesize_developing_clusters(cluster_id=c1.id), 1)
+        a1.refresh_from_db()
+        a2.refresh_from_db()
+        self.assertEqual(a1.headline, 'Updated Title')
+        self.assertEqual(a2.headline, 'Initial C2')
+
+        with patch(
+            'chitrapat.tasks.Summarizer.generate',
+            return_value=LLMArticle(title='Sweep Title', content='Sweep Body'),
+        ):
+            self.assertEqual(resynthesize_developing_clusters(), 2)
+        a2.refresh_from_db()
+        self.assertEqual(a2.headline, 'Sweep Title')
+
+    def test_management_commands_seed_datasources_and_reembed_vectors(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with open(f'{tmpdir}/feeds.csv', 'w', encoding='utf-8') as fd:
+                fd.write('link,feed_type\nhttps://good.example.com/rss,story\nhttps://bad.example.com/rss,story\n')
+            with open(f'{tmpdir}/feeds_blacklist.csv', 'w', encoding='utf-8') as fd:
+                fd.write('substring\nbad.example.com\n')
+
+            out = StringIO()
+            with patch.dict('chitrapat.management.commands.seed_datasources.PROJECT_DIRS', {'runtime': tmpdir}):
+                call_command('seed_datasources', stdout=out)
+
+            self.assertTrue(DataSource.objects.filter(url='https://good.example.com/rss', is_active=True).exists())
+            self.assertTrue(DataSource.objects.filter(url='https://bad.example.com/rss', is_blacklisted=True).exists())
+            self.assertIn('Seeded 2 DataSources', out.getvalue())
+
+        cluster = StoryCluster.objects.create(status='developing')
+        art = SynthesizedArticle.objects.create(cluster=cluster, headline='Vector H', content='Vector B')
+        vec = ArticleVector.objects.create(
+            article=art,
+            embedding=[0.01] * 384,
+            embedding_model='old-model',
+        )
+        out_re = StringIO()
+        with patch('chitrapat.management.commands.reembed_vectors.embed_text', return_value=[0.09] * 384):
+            call_command('reembed_vectors', stdout=out_re)
+        vec.refresh_from_db()
+        self.assertAlmostEqual(vec.embedding[0], 0.09, places=4)
+        self.assertIn('Re-embedded 1 vectors', out_re.getvalue())

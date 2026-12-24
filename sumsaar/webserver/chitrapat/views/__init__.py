@@ -8,7 +8,11 @@ from .health import HealthCheckView
 from .operations import (
     ClusterActionView,
     ClusterItemsView,
+    ClusterLeadImageView,
+    ClusterMergeView,
+    ClusterSplitView,
     DataSourceArticlesView,
+    DataSourceBulkActionView,
     DataSourceDetailView,
     DataSourceEventsView,
     DataSourceFetchView,
@@ -20,11 +24,26 @@ from .operations import (
     RuntimeConfigView,
 )
 from .search import HybridSearchView
+from .users import (
+    ArticleInteractionView,
+    AuthLoginView,
+    AuthLogoutView,
+    AuthMeView,
+    UserPreferencesView,
+)
 
 __all__ = [
+    'ArticleInteractionView',
+    'AuthLoginView',
+    'AuthLogoutView',
+    'AuthMeView',
     'ClusterActionView',
     'ClusterItemsView',
+    'ClusterLeadImageView',
+    'ClusterMergeView',
+    'ClusterSplitView',
     'DataSourceArticlesView',
+    'DataSourceBulkActionView',
     'DataSourceDetailView',
     'DataSourceEventsView',
     'DataSourceFetchView',
@@ -40,4 +59,5 @@ __all__ = [
     'RuntimeConfigView',
     'SynthesizedArticleDetailView',
     'SynthesizedArticleListView',
+    'UserPreferencesView',
 ]

@@ -1,0 +1,393 @@
+import { useState } from 'react';
+import { Badge, Button, Card, Col, Form, Modal, Row, Table } from 'react-bootstrap';
+import { ListFilterBar, ListPaginationBar } from '../ListToolbar';
+
+export default function OpsSourcesTab({
+  feeds,
+  onOpenInspector,
+  onTriggerFeedFetch,
+  onBulkAction,
+  onToggleFeedStatus,
+  onAddSource,
+  onEditSource,
+  onDeleteSource,
+  setConfirmAction,
+  notify,
+}) {
+  const [search, setSearch] = useState('');
+  const [page, setPage] = useState(1);
+  const [selectedIds, setSelectedIds] = useState([]);
+  const [showModal, setShowModal] = useState(false);
+  const [editingId, setEditingId] = useState(null);
+  const [formState, setFormState] = useState({
+    name: '',
+    source_type: 'rss',
+    url: '',
+    rate_limit_rpm: 30,
+  });
+
+  const PAGE_SIZE = 10;
+  const q = search.trim().toLowerCase();
+  const filtered = feeds.filter(
+    (f) =>
+      !q ||
+      f.name.toLowerCase().includes(q) ||
+      f.url.toLowerCase().includes(q) ||
+      (f.source_type || '').toLowerCase().includes(q)
+  );
+  const paged = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+
+  const toggleSelect = (id) => {
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  };
+
+  const allPageSelected = paged.length > 0 && paged.every((f) => selectedIds.includes(f.id));
+  const toggleSelectAllPage = () => {
+    const pageIds = paged.map((f) => f.id);
+    if (allPageSelected) {
+      setSelectedIds((prev) => prev.filter((id) => !pageIds.includes(id)));
+    } else {
+      setSelectedIds((prev) => Array.from(new Set([...prev, ...pageIds])));
+    }
+  };
+
+  return (
+    <>
+      <Card className="sumsaar-surface rounded-3">
+        <Card.Body>
+          <div className="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+            <div className="small sumsaar-muted">
+              DB-backed `DataSource` registry with per-source rate limits
+            </div>
+            <div className="d-flex flex-wrap gap-2">
+              {selectedIds.length > 0 && (
+                <>
+                  <Button
+                    size="sm"
+                    variant="outline-primary"
+                    onClick={() => {
+                      onBulkAction?.(selectedIds, 'fetch');
+                      setSelectedIds([]);
+                    }}
+                  >
+                    Fetch Selected ({selectedIds.length})
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline-warning"
+                    onClick={() => {
+                      onBulkAction?.(selectedIds, 'pause');
+                      setSelectedIds([]);
+                    }}
+                  >
+                    Pause Selected ({selectedIds.length})
+                  </Button>
+                </>
+              )}
+              <Button
+                size="sm"
+                variant="primary"
+                onClick={() => {
+                  setEditingId(null);
+                  setFormState({ name: '', source_type: 'rss', url: '', rate_limit_rpm: 30 });
+                  setShowModal(true);
+                }}
+              >
+                <i className="bi bi-plus-lg me-1" />
+                Add Source
+              </Button>
+            </div>
+          </div>
+
+          <ListFilterBar
+            search={search}
+            onSearchChange={(val) => {
+              setSearch(val);
+              setPage(1);
+            }}
+            searchPlaceholder="Search sources by name, URL, or type..."
+          />
+
+          <Table responsive hover className="align-middle mb-0">
+            <thead>
+              <tr>
+                <th style={{ width: '32px' }}>
+                  <Form.Check
+                    type="checkbox"
+                    checked={allPageSelected}
+                    onChange={toggleSelectAllPage}
+                    aria-label="Select all sources on page"
+                  />
+                </th>
+                <th>Feed</th>
+                <th>Type</th>
+                <th>Health</th>
+                <th>24h Funnel</th>
+                <th>Errors / Drops</th>
+                <th>Latency</th>
+                <th className="text-end">Controls</th>
+              </tr>
+            </thead>
+            <tbody>
+              {paged.map((feed) => (
+                <tr key={feed.id}>
+                  <td>
+                    <Form.Check
+                      type="checkbox"
+                      checked={selectedIds.includes(feed.id)}
+                      onChange={() => toggleSelect(feed.id)}
+                      aria-label={`Select ${feed.name}`}
+                    />
+                  </td>
+                  <td>
+                    <div
+                      className="fw-semibold sumsaar-clickable"
+                      style={{ color: 'var(--accent-color)' }}
+                      onClick={() => onOpenInspector(feed, 'items')}
+                    >
+                      {feed.name}
+                    </div>
+                    <div className="small sumsaar-muted">
+                      {feed.status} · {feed.last_fetch}
+                    </div>
+                  </td>
+                  <td>
+                    <Badge bg="secondary" className="text-uppercase">
+                      {feed.source_type || 'rss'}
+                    </Badge>
+                  </td>
+                  <td>
+                    <Badge
+                      bg={
+                        feed.health === 'healthy'
+                          ? 'success'
+                          : feed.health === 'degraded'
+                          ? 'warning'
+                          : 'danger'
+                      }
+                      text={feed.health === 'degraded' ? 'dark' : undefined}
+                    >
+                      {feed.health}
+                    </Badge>
+                  </td>
+                  <td className="small font-monospace">
+                    {feed.stage_counts.fetch_ok} → {feed.stage_counts.staged_ok} →{' '}
+                    {feed.stage_counts.clustered}
+                  </td>
+                  <td className="small">
+                    {feed.error_breakdown.length === 0 ? (
+                      <span className="sumsaar-muted">None</span>
+                    ) : (
+                      <div className="d-flex flex-wrap gap-1">
+                        {feed.error_breakdown.map((err, i) => (
+                          <Badge key={i} bg="secondary" className="fw-normal">
+                            {err}
+                          </Badge>
+                        ))}
+                      </div>
+                    )}
+                  </td>
+                  <td className="small">
+                    {feed.avg_latency_ms ? `${feed.avg_latency_ms} ms` : '—'}
+                  </td>
+                  <td className="text-end">
+                    <div className="d-inline-flex gap-1">
+                      <Button
+                        size="sm"
+                        variant="outline-info"
+                        onClick={() => onOpenInspector(feed, 'items')}
+                      >
+                        Explore
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline-primary"
+                        disabled={feed.status === 'blacklisted'}
+                        onClick={() => {
+                          onTriggerFeedFetch(feed.id);
+                          notify(`Queued ingestion fetch for ${feed.name}`);
+                        }}
+                      >
+                        Fetch
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline-secondary"
+                        onClick={() =>
+                          onToggleFeedStatus(
+                            feed.id,
+                            feed.status === 'active' ? 'paused' : 'active'
+                          )
+                        }
+                      >
+                        {feed.status === 'active' ? 'Pause' : 'Resume'}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline-secondary"
+                        onClick={() => {
+                          setEditingId(feed.id);
+                          setFormState({
+                            name: feed.name,
+                            source_type: feed.source_type || 'rss',
+                            url: feed.url,
+                            rate_limit_rpm: feed.rate_limit_rpm || 30,
+                          });
+                          setShowModal(true);
+                        }}
+                      >
+                        Edit
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline-danger"
+                        onClick={() => {
+                          if (feed.status === 'blacklisted') {
+                            onToggleFeedStatus(feed.id, 'active');
+                          } else {
+                            setConfirmAction({
+                              title: 'Blacklist DataSource',
+                              message: `Blacklist "${feed.name}"? Ingestion for this source will stop until unbanned.`,
+                              confirmLabel: 'Blacklist',
+                              onConfirm: () => {
+                                onToggleFeedStatus(feed.id, 'blacklisted');
+                                notify(`Blacklisted "${feed.name}"`);
+                              },
+                            });
+                          }
+                        }}
+                      >
+                        {feed.status === 'blacklisted' ? 'Unban' : 'Blacklist'}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="danger"
+                        onClick={() =>
+                          setConfirmAction({
+                            title: 'Delete DataSource',
+                            message: `Permanently delete "${feed.name}" (${feed.url})? This cannot be undone.`,
+                            confirmLabel: 'Delete',
+                            onConfirm: () => {
+                              onDeleteSource?.(feed.id);
+                              notify(`Deleted DataSource "${feed.name}"`);
+                            },
+                          })
+                        }
+                      >
+                        <i className="bi bi-trash" />
+                      </Button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </Table>
+
+          <ListPaginationBar
+            page={page}
+            totalCount={filtered.length}
+            pageSize={PAGE_SIZE}
+            onPageChange={setPage}
+          />
+        </Card.Body>
+      </Card>
+
+      <Modal
+        show={showModal}
+        onHide={() => {
+          setShowModal(false);
+          setEditingId(null);
+        }}
+        centered
+      >
+        <Modal.Header closeButton>
+          <Modal.Title className="h5 fw-bold">
+            {editingId ? 'Edit DataSource' : 'Add DataSource'}
+          </Modal.Title>
+        </Modal.Header>
+        <Modal.Body>
+          <Form className="d-flex flex-column gap-3">
+            <Form.Group>
+              <Form.Label className="small mb-1">Name</Form.Label>
+              <Form.Control
+                size="sm"
+                className="sumsaar-input"
+                placeholder="e.g. Reuters Tech RSS"
+                value={formState.name}
+                onChange={(e) => setFormState((s) => ({ ...s, name: e.target.value }))}
+              />
+            </Form.Group>
+            <Row className="g-2">
+              <Col xs={6}>
+                <Form.Group>
+                  <Form.Label className="small mb-1">Source Type</Form.Label>
+                  <Form.Select
+                    size="sm"
+                    className="sumsaar-input"
+                    value={formState.source_type}
+                    onChange={(e) => setFormState((s) => ({ ...s, source_type: e.target.value }))}
+                  >
+                    <option value="rss">RSS</option>
+                    <option value="reddit">Reddit</option>
+                    <option value="twitter">Twitter</option>
+                    <option value="web">Web</option>
+                  </Form.Select>
+                </Form.Group>
+              </Col>
+              <Col xs={6}>
+                <Form.Group>
+                  <Form.Label className="small mb-1">Rate Limit (RPM)</Form.Label>
+                  <Form.Control
+                    size="sm"
+                    type="number"
+                    className="sumsaar-input"
+                    value={formState.rate_limit_rpm}
+                    onChange={(e) =>
+                      setFormState((s) => ({ ...s, rate_limit_rpm: Number(e.target.value) }))
+                    }
+                  />
+                </Form.Group>
+              </Col>
+            </Row>
+            <Form.Group>
+              <Form.Label className="small mb-1">Feed / Source URL</Form.Label>
+              <Form.Control
+                size="sm"
+                className="sumsaar-input"
+                placeholder="https://..."
+                value={formState.url}
+                onChange={(e) => setFormState((s) => ({ ...s, url: e.target.value }))}
+              />
+            </Form.Group>
+          </Form>
+        </Modal.Body>
+        <Modal.Footer>
+          <Button variant="outline-secondary" size="sm" onClick={() => setShowModal(false)}>
+            Cancel
+          </Button>
+          <Button
+            variant="primary"
+            size="sm"
+            disabled={!formState.name.trim() || !formState.url.trim()}
+            onClick={() => {
+              if (editingId) {
+                onEditSource?.(editingId, formState);
+                notify(`Updated DataSource "${formState.name}"`);
+              } else {
+                onAddSource?.(formState);
+                notify(`Added DataSource "${formState.name}"`);
+              }
+              setFormState({ name: '', source_type: 'rss', url: '', rate_limit_rpm: 30 });
+              setEditingId(null);
+              setShowModal(false);
+            }}
+          >
+            {editingId ? 'Update Source' : 'Save Source'}
+          </Button>
+        </Modal.Footer>
+      </Modal>
+    </>
+  );
+}

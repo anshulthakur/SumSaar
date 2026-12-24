@@ -1,14 +1,51 @@
-import { Badge, Button, Modal } from 'react-bootstrap';
+import { useEffect, useState } from 'react';
+import { Badge, Button, Modal, Spinner } from 'react-bootstrap';
+import { api } from '../api/client';
 
 export default function CachedSourceModal({ source, show, onHide }) {
+  const [loadedText, setLoadedText] = useState('');
+  const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    if (!show || !source) return;
+    if (source.cached_text) {
+      setLoadedText(source.cached_text);
+      return;
+    }
+    if (!source.raw_article_id) {
+      setLoadedText('No cached RawArticle found for this source URL.');
+      return;
+    }
+    let active = true;
+    setLoading(true);
+    api
+      .getRawArticle(source.raw_article_id)
+      .then((res) => {
+        if (active) setLoadedText(res.content || 'Empty cached content.');
+      })
+      .catch(() => {
+        if (active) setLoadedText('Unable to load cached RawArticle content.');
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [show, source]);
+
   if (!source) return null;
+
+  const textToShow = source.cached_text || loadedText;
 
   return (
     <Modal show={show} onHide={onHide} size="lg" centered scrollable>
       <Modal.Header closeButton>
         <Modal.Title className="h5 fw-bold d-flex align-items-center gap-2">
           <Badge bg="primary">[{source.id}]</Badge>
-          <span>Cached RawArticle #{source.raw_article_id}</span>
+          <span>
+            Cached RawArticle {source.raw_article_id ? `#${source.raw_article_id}` : ''}
+          </span>
         </Modal.Title>
       </Modal.Header>
       <Modal.Body>
@@ -21,10 +58,10 @@ export default function CachedSourceModal({ source, show, onHide }) {
               </Badge>
             </div>
             <div className="small sumsaar-muted">
-              Published: {source.published_at} · Cached: {source.fetched_at}
+              Published: {source.published_at || '—'} · Cached: {source.fetched_at || '—'}
             </div>
           </div>
-          <Badge bg="secondary">L2 Cosine Sim: {source.l2_similarity}</Badge>
+          <Badge bg="secondary">L2 Cosine Sim: {source.l2_similarity ?? '—'}</Badge>
         </div>
 
         <h6 className="fw-bold mb-2">{source.title}</h6>
@@ -63,13 +100,20 @@ export default function CachedSourceModal({ source, show, onHide }) {
             <i className="bi bi-database me-1" />
             Cached Extracted Text (PostgreSQL `RawArticle.source_data`)
           </div>
-          <div className="sumsaar-article-body" style={{ fontSize: '0.95rem' }}>
-            {source.cached_text.split('\n\n').map((para, idx) => (
-              <p key={idx} className="mb-2">
-                {para}
-              </p>
-            ))}
-          </div>
+          {loading ? (
+            <div className="d-flex align-items-center gap-2 small sumsaar-muted py-2">
+              <Spinner size="sm" animation="border" />
+              <span>Loading cached content...</span>
+            </div>
+          ) : (
+            <div className="sumsaar-article-body" style={{ fontSize: '0.95rem' }}>
+              {textToShow.split('\n\n').map((para, idx) => (
+                <p key={idx} className="mb-2">
+                  {para}
+                </p>
+              ))}
+            </div>
+          )}
         </div>
       </Modal.Body>
       <Modal.Footer className="d-flex justify-content-between">

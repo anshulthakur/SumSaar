@@ -1,17 +1,9 @@
 feedparser
-ollama
 beautifulsoup4
 html5lib
 requests
-nltk
-scikit-learn
-gensim
-scipy
-pandas
 lxml-html-clean
 playwright
-seaborn
-matplotlib
 spacy
 openai
 django
@@ -21,7 +13,8 @@ django-celery-beat
 psycopg2-binary
 celery
 redis
-markdown
 pgvector
 trafilatura
 fastembed
+python-dateutil
+numpy

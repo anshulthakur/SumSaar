@@ -1,3 +1,4 @@
+from collections import defaultdict
 from datetime import timedelta
 
 from django.db.models import Avg, Count
@@ -5,6 +6,79 @@ from django.utils import timezone
 from rest_framework import serializers
 
 from chitrapat.models import DataSource, PipelineEvent, RawArticle, RuntimeConfig
+
+
+def build_source_telemetry_map(source_ids):
+    """Pre-aggregate 24h PipelineEvent and RawArticle telemetry in bulk (3 queries total)."""
+    ids = list(source_ids)
+    if not ids:
+        return {}
+
+    since = timezone.now() - timedelta(hours=24)
+    telemetry = {
+        sid: {
+            'avg_latency_ms': 0,
+            'stage_counts': {
+                'fetch_ok': 0,
+                'fetch_err': 0,
+                'staged_ok': 0,
+                'extract_drop': 0,
+                'dup_drop': 0,
+                'playwright_fallback': 0,
+                'clustered': 0,
+                'llm_err': 0,
+            },
+            'error_counts': defaultdict(int),
+        }
+        for sid in ids
+    }
+
+    events_24h = PipelineEvent.objects.filter(feed_id__in=ids, created_at__gte=since)
+
+    for row in events_24h.filter(duration_ms__isnull=False).values('feed_id').annotate(
+        avg_ms=Avg('duration_ms')
+    ):
+        sid = row['feed_id']
+        if sid in telemetry and row['avg_ms'] is not None:
+            telemetry[sid]['avg_latency_ms'] = int(row['avg_ms'])
+
+    for row in events_24h.values('feed_id', 'stage', 'outcome').annotate(total=Count('id')):
+        sid = row['feed_id']
+        if sid not in telemetry:
+            continue
+        sc = telemetry[sid]['stage_counts']
+        stage, outcome, total = row['stage'], row['outcome'], row['total']
+        if stage == 'fetch' and outcome == 'ok':
+            sc['fetch_ok'] = total
+        elif stage == 'fetch' and outcome == 'error':
+            sc['fetch_err'] = total
+        elif stage == 'extract' and outcome == 'dropped':
+            sc['extract_drop'] = total
+        elif stage == 'llm' and outcome == 'ok':
+            sc['clustered'] = total
+        elif stage == 'llm' and outcome == 'error':
+            sc['llm_err'] = total
+
+    for row in (
+        events_24h.filter(outcome__in=['error', 'dropped'])
+        .exclude(error_code='')
+        .values('feed_id', 'error_code')
+        .annotate(total=Count('id'))
+    ):
+        sid = row['feed_id']
+        if sid in telemetry:
+            telemetry[sid]['error_counts'][row['error_code']] += row['total']
+
+    for row in (
+        RawArticle.objects.filter(fetched_at__gte=since, source_data__feed_id__in=ids)
+        .values('source_data__feed_id')
+        .annotate(total=Count('id'))
+    ):
+        sid = row['source_data__feed_id']
+        if sid in telemetry:
+            telemetry[sid]['stage_counts']['staged_ok'] = row['total']
+
+    return telemetry
 
 
 class PipelineEventSerializer(serializers.ModelSerializer):
@@ -53,50 +127,28 @@ class DataSourceSerializer(serializers.ModelSerializer):
             'updated_at',
         ]
 
-    def _events_24h(self, obj):
-        since = timezone.now() - timedelta(hours=24)
-        return PipelineEvent.objects.filter(feed_id=obj.id, created_at__gte=since)
+    def _get_entry(self, obj):
+        tmap = self.context.get('telemetry_map')
+        if tmap is not None and obj.id in tmap:
+            return tmap[obj.id]
+        return build_source_telemetry_map([obj.id]).get(obj.id, {})
 
     def get_avg_latency_ms(self, obj):
-        agg = self._events_24h(obj).filter(duration_ms__isnull=False).aggregate(
-            avg=Avg('duration_ms')
-        )
-        return int(agg['avg']) if agg['avg'] is not None else 0
+        return self._get_entry(obj).get('avg_latency_ms', 0)
 
     def get_stage_counts(self, obj):
-        since = timezone.now() - timedelta(hours=24)
-        events = self._events_24h(obj)
-        staged = RawArticle.objects.filter(
-            fetched_at__gte=since,
-            source_data__feed_id=obj.id,
-        ).count()
-        return {
-            'fetch_ok': events.filter(stage='fetch', outcome='ok').count(),
-            'fetch_err': events.filter(stage='fetch', outcome='error').count(),
-            'staged_ok': staged,
-            'extract_drop': events.filter(stage='extract', outcome='dropped').count(),
-            'dup_drop': 0,
-            'playwright_fallback': 0,
-            'clustered': events.filter(stage='llm', outcome='ok').count(),
-            'llm_err': events.filter(stage='llm', outcome='error').count(),
-        }
+        return self._get_entry(obj).get('stage_counts', {})
 
     def get_error_breakdown(self, obj):
-        rows = (
-            self._events_24h(obj)
-            .filter(outcome__in=['error', 'dropped'])
-            .exclude(error_code='')
-            .values('error_code')
-            .annotate(total=Count('id'))
-            .order_by('-total')[:4]
-        )
-        return [f"{r['total']}x {r['error_code']}" for r in rows]
+        counts = self._get_entry(obj).get('error_counts', {})
+        top = sorted(counts.items(), key=lambda kv: kv[1], reverse=True)[:4]
+        return [f'{total}x {code}' for code, total in top]
 
     def get_health(self, obj):
         if obj.is_blacklisted:
             return 'failing'
-        events = self._events_24h(obj)
-        err_count = events.filter(outcome='error').count()
+        sc = self.get_stage_counts(obj)
+        err_count = sc.get('fetch_err', 0) + sc.get('llm_err', 0)
         if err_count >= 5:
             return 'failing'
         if err_count > 0:

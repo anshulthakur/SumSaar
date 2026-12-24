@@ -27,6 +27,7 @@ from chitrapat.models import (
 )
 from sumsaar.llm import FactExtractor, FactExtractorOutput, LLMArticle, StoryUpdater, Summarizer
 from sumsaar.nlp import embed_text, extract_entities, verify_event_match
+from sumsaar.runtime_config import get_runtime_config
 from sumsaar.settings import (
     BREAKING_WINDOW_HOURS,
     EMBEDDING_MODEL,
@@ -47,6 +48,44 @@ def _sync_cluster_entities(cluster: StoryCluster, text: str) -> None:
         )
 
 
+def _extract_lead_image_payload(raw_article: RawArticle) -> dict:
+    """Build a SynthesizedArticle.lead_image dict from a RawArticle's source_data."""
+    sd = raw_article.source_data or {}
+    url = sd.get('lead_image') or ''
+    if not url:
+        return {}
+    domain = raw_article.url.split('/')[2] if '://' in raw_article.url else ''
+    return {
+        'url': url,
+        'caption': sd.get('image_caption') or sd.get('title') or '',
+        'credit': domain,
+        'is_representational': bool(sd.get('is_representational', False)),
+    }
+
+
+def _derive_topics(keywords: list, text: str) -> list:
+    """Use LLM keywords and fall back to top NER entities so stories always have topics."""
+    seen = set()
+    topics = []
+    for kw in keywords or []:
+        cleaned = str(kw).strip()
+        if cleaned and cleaned.lower() not in seen:
+            seen.add(cleaned.lower())
+            topics.append(cleaned)
+    if len(topics) < 2:
+        for ent, label in extract_entities(text):
+            if label not in {'GPE', 'ORG', 'EVENT', 'PERSON'}:
+                continue
+            cleaned = ent.strip().title()
+            if len(cleaned) < 2 or cleaned.lower() in seen:
+                continue
+            seen.add(cleaned.lower())
+            topics.append(cleaned)
+            if len(topics) >= 5:
+                break
+    return topics[:5]
+
+
 def _find_matching_article(title: str, content: str, embedding: list[float]):
     """
     Two-stage semantic search:
@@ -54,7 +93,14 @@ def _find_matching_article(title: str, content: str, embedding: list[float]):
     2. CPU cross-encoder + spaCy NER verification gate
     """
     now = timezone.now()
-    breaking_cutoff = now - timedelta(hours=BREAKING_WINDOW_HOURS)
+    breaking_hours = int(get_runtime_config('BREAKING_WINDOW_HOURS', BREAKING_WINDOW_HOURS))
+    sim_threshold = get_runtime_config('SIMILARITY_THRESHOLD', None)
+    dist_threshold = (
+        max(0.01, min(1.0, 1.0 - float(sim_threshold)))
+        if sim_threshold is not None
+        else SIMILARITY_DISTANCE_THRESHOLD
+    )
+    breaking_cutoff = now - timedelta(hours=breaking_hours)
     long_cutoff = now - timedelta(days=LONG_RUNNING_WINDOW_DAYS)
 
     candidates = (
@@ -71,7 +117,7 @@ def _find_matching_article(title: str, content: str, embedding: list[float]):
             )
         )
         .annotate(distance=CosineDistance('embedding', embedding))
-        .filter(distance__lt=SIMILARITY_DISTANCE_THRESHOLD)
+        .filter(distance__lt=dist_threshold)
         .order_by('distance')[:3]
     )
 
@@ -169,6 +215,20 @@ def process_incoming_article(raw_article_id: int) -> None:
             with transaction.atomic():
                 matched_article.headline = updated.title
                 matched_article.content = updated.content
+                derived_topics = _derive_topics(
+                    updated.keywords, f'{updated.title}\n{updated.content}'
+                )
+                if derived_topics:
+                    matched_article.topics = derived_topics
+                incoming_img = _extract_lead_image_payload(raw_article)
+                if incoming_img and (
+                    not (matched_article.lead_image or {}).get('url')
+                    or (
+                        matched_article.lead_image.get('is_representational')
+                        and not incoming_img.get('is_representational')
+                    )
+                ):
+                    matched_article.lead_image = incoming_img
                 matched_article.facts_timeline = merged_timeline
                 if raw_article.url not in matched_article.sources:
                     matched_article.sources = [*matched_article.sources, raw_article.url]
@@ -205,6 +265,10 @@ def process_incoming_article(raw_article_id: int) -> None:
                     cluster=cluster,
                     headline=summary.title,
                     content=summary.content,
+                    topics=_derive_topics(
+                        summary.keywords, f'{summary.title}\n{summary.content}'
+                    ),
+                    lead_image=_extract_lead_image_payload(raw_article),
                     sources=[raw_article.url],
                     facts_timeline=timeline,
                 )

@@ -4,6 +4,8 @@ import { ALL_TOPICS } from '../data/mockData';
 
 export default function ReaderFeed({
   stories,
+  availableTopics = ALL_TOPICS,
+  topTopicsCount = 12,
   selectedTopic,
   setSelectedTopic,
   statusFilter,
@@ -20,9 +22,50 @@ export default function ReaderFeed({
 }) {
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(4);
-  const [sortOrder, setSortOrder] = useState('newest');
+  const [sortOrder, setSortOrder] = useState('last_modified');
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
+  const [topicSearch, setTopicSearch] = useState('');
+  const [topicRankMode, setTopicRankMode] = useState('hot');
+
+  const nowMs = Date.now();
+  const topicStatsMap = new Map();
+  availableTopics.forEach((t) => topicStatsMap.set(t, { topic: t, count: 0, latestTs: 0 }));
+  stories.forEach((s) => {
+    const ts = new Date(s.updated_iso || s.updated_at || 0).getTime() || 0;
+    (s.topics || []).forEach((t) => {
+      if (!t) return;
+      const cur = topicStatsMap.get(t) || { topic: t, count: 0, latestTs: 0 };
+      cur.count += 1;
+      if (ts > cur.latestTs) cur.latestTs = ts;
+      topicStatsMap.set(t, cur);
+    });
+  });
+
+  const rankedTopics = Array.from(topicStatsMap.values())
+    .sort((a, b) => {
+      if (topicRankMode === 'latest') {
+        return b.latestTs - a.latestTs || b.count - a.count || a.topic.localeCompare(b.topic);
+      }
+      if (topicRankMode === 'top') {
+        return b.count - a.count || b.latestTs - a.latestTs || a.topic.localeCompare(b.topic);
+      }
+      // hot: balance frequency and recency
+      const hoursA = Math.max(0, (nowMs - a.latestTs) / 3600000);
+      const hoursB = Math.max(0, (nowMs - b.latestTs) / 3600000);
+      const hotA = a.count / Math.pow(hoursA + 2, 0.5);
+      const hotB = b.count / Math.pow(hoursB + 2, 0.5);
+      return hotB - hotA || b.count - a.count || a.topic.localeCompare(b.topic);
+    })
+    .map((x) => x.topic);
+
+  const topicQ = topicSearch.trim().toLowerCase();
+  let visibleTopics = topicQ
+    ? rankedTopics.filter((t) => t.toLowerCase().includes(topicQ)).slice(0, topTopicsCount)
+    : rankedTopics.slice(0, topTopicsCount);
+  if (selectedTopic !== 'All' && !visibleTopics.includes(selectedTopic)) {
+    visibleTopics = [selectedTopic, ...visibleTopics];
+  }
 
   const filtered = stories
     .filter((s) => {
@@ -42,6 +85,9 @@ export default function ReaderFeed({
       return true;
     })
     .sort((a, b) => {
+      if (sortOrder === 'last_modified') {
+        return new Date(b.updated_iso || 0).getTime() - new Date(a.updated_iso || 0).getTime();
+      }
       if (sortOrder === 'oldest') return (a.id || 0) - (b.id || 0);
       if (sortOrder === 'sources') return (b.sources?.length || 0) - (a.sources?.length || 0);
       return (b.id || 0) - (a.id || 0);
@@ -85,7 +131,8 @@ export default function ReaderFeed({
             onChange={(e) => setSortOrder(e.target.value)}
             aria-label="Sort stories"
           >
-            <option value="newest">Newest First</option>
+            <option value="last_modified">Last Modified</option>
+            <option value="newest">Newest Added</option>
             <option value="oldest">Oldest First</option>
             <option value="sources">Most Sources</option>
           </Form.Select>
@@ -122,7 +169,7 @@ export default function ReaderFeed({
         </Col>
       </Row>
 
-      <div className="d-flex flex-wrap gap-2 mb-4">
+      <div className="d-flex flex-wrap align-items-center gap-2 mb-4">
         <Button
           size="sm"
           variant={selectedTopic === 'All' ? 'primary' : 'outline-secondary'}
@@ -131,7 +178,7 @@ export default function ReaderFeed({
         >
           All Topics
         </Button>
-        {ALL_TOPICS.map((topic) => (
+        {visibleTopics.map((topic) => (
           <Button
             key={topic}
             size="sm"
@@ -143,6 +190,35 @@ export default function ReaderFeed({
             {followedTopics.includes(topic) && <i className="bi bi-check2 ms-1" />}
           </Button>
         ))}
+        {!topicQ && rankedTopics.length > visibleTopics.length && (
+          <span className="small sumsaar-muted">
+            +{rankedTopics.length - visibleTopics.length} more
+          </span>
+        )}
+        <div className="d-flex align-items-center gap-1 ms-auto">
+          <Form.Control
+            size="sm"
+            type="search"
+            className="sumsaar-input"
+            style={{ width: '155px' }}
+            placeholder="Search topics..."
+            aria-label="Search topics"
+            value={topicSearch}
+            onChange={(e) => setTopicSearch(e.target.value)}
+          />
+          <Form.Select
+            size="sm"
+            className="sumsaar-input"
+            style={{ width: 'auto' }}
+            aria-label="Topic ranking"
+            value={topicRankMode}
+            onChange={(e) => setTopicRankMode(e.target.value)}
+          >
+            <option value="hot">Hot</option>
+            <option value="top">Top</option>
+            <option value="latest">Latest</option>
+          </Form.Select>
+        </div>
       </div>
 
       {searchQuery.trim() && (

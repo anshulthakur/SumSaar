@@ -1,6 +1,7 @@
 from typing import Dict, List
 
-from django.contrib.postgres.search import SearchQuery, SearchRank, SearchVector
+from django.contrib.postgres.search import SearchQuery, SearchRank
+from django.db.models import F
 from pgvector.django import CosineDistance
 
 from chitrapat.models import SynthesizedArticle
@@ -20,13 +21,8 @@ def hybrid_search(query: str, limit: int = 20, k: int = 60) -> List[Dict]:
     search_query = SearchQuery(cleaned)
     bm25_qs = (
         SynthesizedArticle.objects.select_related('cluster')
-        .annotate(
-            rank=SearchRank(
-                SearchVector('headline', 'content'),
-                search_query,
-            )
-        )
-        .filter(rank__gt=0)
+        .filter(search_vector=search_query)
+        .annotate(rank=SearchRank(F('search_vector'), search_query))
         .order_by('-rank')[: limit * 2]
     )
 

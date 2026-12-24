@@ -1,3 +1,4 @@
+from django.db.models import Q
 from rest_framework import generics
 
 from chitrapat.models import RawArticle, SynthesizedArticle
@@ -21,13 +22,19 @@ class SynthesizedArticleListView(generics.ListAPIView):
         q = (self.request.query_params.get('q') or '').strip()
         if q:
             qs = qs.filter(headline__icontains=q)
+        topic = (self.request.query_params.get('topic') or '').strip()
+        if topic:
+            qs = qs.filter(
+                Q(topics__icontains=topic) | Q(cluster__entities__entity__iexact=topic)
+            ).distinct()
         return apply_date_and_sort(
             qs,
             self.request,
             date_field='updated_at',
             allowed_sorts={
-                'newest': '-updated_at',
-                'oldest': 'updated_at',
+                'last_modified': '-updated_at',
+                'newest': '-created_at',
+                'oldest': 'created_at',
                 'headline': 'headline',
             },
             default_sort='-updated_at',

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Badge, Button, Card, Col, ListGroup, Row, Tab, Tabs } from 'react-bootstrap';
+import { Badge, Button, Card, Col, ListGroup, Pagination, Row, Tab, Tabs } from 'react-bootstrap';
 import CachedSourceModal from './CachedSourceModal';
 
 function renderParagraphWithCitations(text, onCitationClick) {
@@ -34,11 +34,54 @@ export default function ArticleDetail({
   const [highlightedSourceId, setHighlightedSourceId] = useState(null);
   const [activeTab, setActiveTab] = useState('timeline');
   const [cachedSource, setCachedSource] = useState(null);
+  const [sidebarPage, setSidebarPage] = useState({ timeline: 1, sources: 1, media: 1 });
+  const SIDEBAR_PAGE_SIZE = 5;
 
   const handleCitationClick = (sourceId) => {
     setHighlightedSourceId(sourceId);
     setActiveTab('sources');
+    const idx = story.sources.findIndex((s) => s.id === sourceId);
+    if (idx >= 0) {
+      setSidebarPage((p) => ({ ...p, sources: Math.floor(idx / SIDEBAR_PAGE_SIZE) + 1 }));
+    }
   };
+
+  const renderSidebarPagination = (tabKey, totalItems) => {
+    const totalPages = Math.max(1, Math.ceil(totalItems / SIDEBAR_PAGE_SIZE));
+    if (totalPages <= 1) return null;
+    const current = Math.min(sidebarPage[tabKey] || 1, totalPages);
+    return (
+      <div className="d-flex justify-content-between align-items-center mt-2 pt-2 border-top" style={{ borderColor: 'var(--panel-border)' }}>
+        <span className="small sumsaar-muted">
+          Page {current}/{totalPages}
+        </span>
+        <Pagination size="sm" className="mb-0">
+          <Pagination.Prev
+            disabled={current <= 1}
+            onClick={() => setSidebarPage((p) => ({ ...p, [tabKey]: Math.max(1, current - 1) }))}
+          />
+          <Pagination.Next
+            disabled={current >= totalPages}
+            onClick={() => setSidebarPage((p) => ({ ...p, [tabKey]: Math.min(totalPages, current + 1) }))}
+          />
+        </Pagination>
+      </div>
+    );
+  };
+
+  const timelineSlice = (story.facts_timeline || []).slice(
+    ((sidebarPage.timeline || 1) - 1) * SIDEBAR_PAGE_SIZE,
+    (sidebarPage.timeline || 1) * SIDEBAR_PAGE_SIZE
+  );
+  const sourcesSlice = (story.sources || []).slice(
+    ((sidebarPage.sources || 1) - 1) * SIDEBAR_PAGE_SIZE,
+    (sidebarPage.sources || 1) * SIDEBAR_PAGE_SIZE
+  );
+  const mediaSources = (story.sources || []).filter((s) => s.image);
+  const mediaSlice = mediaSources.slice(
+    ((sidebarPage.media || 1) - 1) * SIDEBAR_PAGE_SIZE,
+    (sidebarPage.media || 1) * SIDEBAR_PAGE_SIZE
+  );
 
   return (
     <div>
@@ -141,7 +184,7 @@ export default function ArticleDetail({
               >
                 <Tab eventKey="timeline" title={`Facts Timeline (${story.facts_timeline.length})`}>
                   <ListGroup variant="flush">
-                    {story.facts_timeline.map((fact, idx) => (
+                    {timelineSlice.map((fact, idx) => (
                       <ListGroup.Item
                         key={idx}
                         className="px-0 py-2 bg-transparent"
@@ -162,11 +205,12 @@ export default function ArticleDetail({
                       </ListGroup.Item>
                     ))}
                   </ListGroup>
+                  {renderSidebarPagination('timeline', story.facts_timeline.length)}
                 </Tab>
 
                 <Tab eventKey="sources" title={`Sources (${story.sources.length})`}>
                   <ListGroup variant="flush">
-                    {story.sources.map((src) => (
+                    {sourcesSlice.map((src) => (
                       <ListGroup.Item
                         key={src.id}
                         className="px-2 py-2 rounded-2 mb-2"
@@ -216,16 +260,16 @@ export default function ArticleDetail({
                       </ListGroup.Item>
                     ))}
                   </ListGroup>
+                  {renderSidebarPagination('sources', story.sources.length)}
                 </Tab>
 
-                <Tab eventKey="media" title={`Media (${story.sources.filter((s) => s.image).length})`}>
-                  {story.sources.filter((s) => s.image).length === 0 ? (
+                <Tab eventKey="media" title={`Media (${mediaSources.length})`}>
+                  {mediaSources.length === 0 ? (
                     <div className="small sumsaar-muted py-2">No source images extracted for this story.</div>
                   ) : (
-                    <div className="d-flex flex-column gap-3">
-                      {story.sources
-                        .filter((s) => s.image)
-                        .map((s) => (
+                    <>
+                      <div className="d-flex flex-column gap-3">
+                        {mediaSlice.map((s) => (
                           <div
                             key={`media-${s.id}`}
                             className="rounded-2 overflow-hidden"
@@ -250,7 +294,9 @@ export default function ArticleDetail({
                             </div>
                           </div>
                         ))}
-                    </div>
+                      </div>
+                      {renderSidebarPagination('media', mediaSources.length)}
+                    </>
                   )}
                 </Tab>
               </Tabs>

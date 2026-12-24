@@ -5,6 +5,7 @@ from typing import List, Type
 from openai import OpenAI
 from pydantic import BaseModel
 
+from sumsaar.runtime_config import get_runtime_config
 from sumsaar.settings import (
     LLM_NUM_CTX,
     LLM_REASONING_LEVEL,
@@ -42,14 +43,21 @@ class LLM:
     role_name: str = 'Default'
 
     def __init__(self, base_url=None, api_key=None, model=None, reasoning_level=None):
-        override = LLM_ROLE_OVERRIDES.get(self.role_name, {})
-        resolved_url = base_url or override.get('base_url') or OPENAI_BASE_URL
+        role_overrides = get_runtime_config('LLM_ROLE_OVERRIDES', LLM_ROLE_OVERRIDES)
+        if not isinstance(role_overrides, dict):
+            role_overrides = {}
+        override = role_overrides.get(self.role_name, {})
+        default_url = get_runtime_config('OPENAI_BASE_URL', OPENAI_BASE_URL)
+        resolved_url = base_url or override.get('base_url') or default_url
         if not resolved_url.rstrip('/').endswith('/v1'):
             resolved_url = f"{resolved_url.rstrip('/')}/v1"
 
-        self.model = model or override.get('model') or SUMMARY_LLM
-        self.reasoning_level = (
-            reasoning_level or override.get('reasoning') or LLM_REASONING_LEVEL
+        default_model = get_runtime_config('SUMMARY_LLM', SUMMARY_LLM)
+        default_reasoning = get_runtime_config('LLM_REASONING_LEVEL', LLM_REASONING_LEVEL)
+        self.num_ctx = int(get_runtime_config('LLM_NUM_CTX', LLM_NUM_CTX))
+        self.model = model or override.get('model') or default_model
+        self.reasoning_level = str(
+            reasoning_level or override.get('reasoning') or default_reasoning
         ).lower()
         self.client = OpenAI(
             base_url=resolved_url,
@@ -66,7 +74,7 @@ class LLM:
         extra = {
             'keep_alive': '10m',
             'options': {
-                'num_ctx': LLM_NUM_CTX,
+                'num_ctx': self.num_ctx,
                 'repeat_last_n': 64,
                 'repeat_penalty': 1.05,
             },

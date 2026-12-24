@@ -21,6 +21,9 @@ export default function NavbarBar({
   onOpenPrefs,
   bookmarkedCount,
   apiConnected = false,
+  user = null,
+  onOpenLogin,
+  onLogout,
 }) {
   const [showMobileMenu, setShowMobileMenu] = useState(false);
 
@@ -157,6 +160,23 @@ export default function NavbarBar({
                 <i className={theme === 'dark' ? 'bi bi-sun' : 'bi bi-moon-stars'} />
                 <span>{theme === 'dark' ? 'Light' : 'Dark'}</span>
               </Button>
+              {apiConnected &&
+                (user?.authenticated ? (
+                  <Button
+                    variant="outline-secondary"
+                    size="sm"
+                    onClick={onLogout}
+                    title={`Signed in as ${user.username}`}
+                  >
+                    <i className="bi bi-person-check me-1" />
+                    {user.username}
+                  </Button>
+                ) : (
+                  <Button variant="outline-primary" size="sm" onClick={onOpenLogin}>
+                    <i className="bi bi-box-arrow-in-right me-1" />
+                    Sign In
+                  </Button>
+                ))}
             </div>
           </Offcanvas.Body>
         </Navbar.Offcanvas>

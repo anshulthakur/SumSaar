@@ -42,9 +42,12 @@ def process_item_task(raw_article_id):
     retry_backoff=True,
     max_retries=2,
 )
-def resynthesize_developing_clusters():
-    """Periodic quality-control re-synthesis of developing clusters."""
-    clusters = StoryCluster.objects.filter(status='developing').prefetch_related('articles')[:20]
+def resynthesize_developing_clusters(cluster_id=None):
+    """Periodic or on-demand quality-control re-synthesis of clusters."""
+    if cluster_id is not None:
+        clusters = StoryCluster.objects.filter(pk=cluster_id).prefetch_related('articles')
+    else:
+        clusters = StoryCluster.objects.filter(status='developing').prefetch_related('articles')[:20]
     summarizer = Summarizer()
     updated_count = 0
     for cluster in clusters:

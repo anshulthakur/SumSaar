@@ -60,3 +60,29 @@ This file tracks the stepwise implementation plan to stabilize SumSaar and make 
 
 ## Plan Alignment (completed 2026-12-23)
 - [x] Reconciled `docs/steps.md` and `docs/plan/*` around: Docker-only testing, Ollama at `192.168.111.150:11434` with `qwen3.5:4b` (low/off reasoning), DRF API + responsive React + Bootstrap 5 SPA (no HTMX, no PWA for now), Airflow retirement, and `docs/review.md` corrections (consolidated `docs/production_plan.md` into `docs/plan/`).
+
+## Code Review Remediation Backlog (from [docs/code_review.md](./code_review.md))
+
+### A. Bugs & Broken Wiring
+- [x] **Fix live article citations:** Resolve `RawArticle` metadata (`id`, `url`, `title`, `source_type`, `published_at`) in `SynthesizedArticleDetailSerializer` and fetch `/api/raw-articles/<id>/` in `CachedSourceModal`.
+- [x] **Fix `createSource` ID mismatch:** `await api.createSource()` in `App.jsx` so new `DataSource`s use their real PostgreSQL `id`.
+- [x] **Wire live hybrid search:** Debounce `searchQuery` in `App.jsx` and call `api.searchArticles(q)` (`/api/search/`).
+- [x] **Wire `RuntimeConfig` knobs:** Persist all Config & Schedules knobs (`similarityThreshold`, `searchWindowHours`, `openaiBaseUrl`, `summaryLlm`, `reasoningLevel`, `roleEndpoints`) to `RuntimeConfig` and read them in `pipeline.py` / `llm.py`.
+- [x] **Fix single-cluster re-synthesis:** Pass `cluster_id` in `ClusterActionView` (`resynthesize`) to `resynthesize_developing_clusters(cluster_id=...)`.
+
+### B. Performance Optimizations
+- [x] **Eliminate `DataSourceSerializer` N+1 queries:** Bulk-aggregate 24h `PipelineEvent` and `RawArticle` telemetry in `DataSourceListCreateView`.
+- [x] **Use `search_vector` GIN index:** Query `SearchRank('search_vector', search_query)` directly in `sumsaar/search.py`.
+
+### C. Refactoring & De-bloating
+- [x] **Split `OpsConsole.jsx` monolith:** Break 1,850-line `OpsConsole.jsx` into focused tab components under `sumsaar/frontend/src/components/ops/`.
+- [x] **Prune unused dependencies & dead code:** Remove unused `pipeline2.py` packages (`seaborn`, `matplotlib`, `scikit-learn`, `gensim`, `pandas`, `nltk`, `ollama`, `nltk_data`) and legacy `Crawl4Ai`.
+
+### D. Obvious Features & UX Enhancements
+- [x] **Multi-select `DataSource` bulk actions + search/pagination:** Checkbox selection in **Sources** tab to bulk Fetch / Pause selected sources, plus search & pagination.
+- [x] **ArticleDetail sidebar pagination:** Paginate `Facts Timeline`, `Sources`, and `Media` tabs in `ArticleDetail.jsx`.
+- [x] **Model & Curation completeness:** Persist `topics` and `lead_image` on `SynthesizedArticle`, wire **Set Lead Img** and cluster **Split / Merge** endpoints.
+- [x] **Auth, User Preferences & Django Admin:** Add `/api/auth/` + login UI, persist `UserProfile` / `UserInteraction` (likes, bookmarks, followed/excluded topics), and register models in `chitrapat/admin.py`.
+
+### E. Test Coverage
+- [x] **Backend & Frontend test suite:** Added 18 Django tests covering `process_incoming_article`, `verify_event_match`, unmocked `hybrid_search`, `ingest_source`, archival/resynthesis tasks, management commands (`seed_datasources`, `reembed_vectors`), bulk sources, cluster split/merge/lead-image, and auth/preferences/interactions (`Ran 18 tests in 0.617s — OK`); added `vitest` + `@testing-library/react` smoke tests for `NavbarBar`, `ArticleDetail` sidebar pagination, and `OpsSourcesTab` bulk actions (`3 passed` + `vite build` in `971ms`).

@@ -57,6 +57,8 @@ class SynthesizedArticle(models.Model):
     )
     headline = models.CharField(max_length=500)
     content = models.TextField()
+    topics = models.JSONField(default=list, blank=True)
+    lead_image = models.JSONField(default=dict, blank=True)
     facts_timeline = models.JSONField(default=list)
     sources = models.JSONField(default=list)
     search_vector = SearchVectorField(null=True, blank=True)

@@ -4,6 +4,7 @@ const API_BASE =
 
 async function request(path, options = {}) {
   const res = await fetch(`${API_BASE}${path}`, {
+    credentials: 'include',
     headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
     ...options,
   });
@@ -38,6 +39,8 @@ export const api = {
     request(`/sources/${id}/`, { method: 'PATCH', body: JSON.stringify(payload) }),
   deleteSource: (id) => request(`/sources/${id}/`, { method: 'DELETE' }),
   fetchSource: (id) => request(`/sources/${id}/fetch/`, { method: 'POST' }),
+  bulkSourceAction: (ids, action) =>
+    request('/sources/bulk/', { method: 'POST', body: JSON.stringify({ ids, action }) }),
   getSourceEvents: (id, params) => request(`/sources/${id}/events/${toQuery(params)}`),
   getSourceArticles: (id, params) => request(`/sources/${id}/articles/${toQuery(params)}`),
   getEvents: (params) => request(`/events/${toQuery(params)}`),
@@ -52,5 +55,32 @@ export const api = {
     request(`/clusters/${clusterId}/items/`, {
       method: 'POST',
       body: JSON.stringify({ raw_article_id: rawArticleId, operation }),
+    }),
+  setClusterLeadImage: (clusterId, leadImage) =>
+    request(`/clusters/${clusterId}/lead-image/`, {
+      method: 'POST',
+      body: JSON.stringify({ lead_image: leadImage }),
+    }),
+  splitCluster: (clusterId, urls) =>
+    request(`/clusters/${clusterId}/split/`, {
+      method: 'POST',
+      body: JSON.stringify({ urls }),
+    }),
+  mergeCluster: (clusterId, sourceClusterId) =>
+    request(`/clusters/${clusterId}/merge/`, {
+      method: 'POST',
+      body: JSON.stringify({ source_cluster_id: sourceClusterId }),
+    }),
+  authMe: () => request('/auth/me/'),
+  authLogin: (username, password) =>
+    request('/auth/login/', { method: 'POST', body: JSON.stringify({ username, password }) }),
+  authLogout: () => request('/auth/logout/', { method: 'POST' }),
+  getPreferences: () => request('/preferences/'),
+  savePreferences: (payload) =>
+    request('/preferences/', { method: 'PUT', body: JSON.stringify(payload) }),
+  interactArticle: (articleId, interactionType) =>
+    request(`/articles/${articleId}/interact/`, {
+      method: 'POST',
+      body: JSON.stringify({ interaction_type: interactionType }),
     }),
 };

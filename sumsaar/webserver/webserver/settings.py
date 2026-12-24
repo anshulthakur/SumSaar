@@ -155,6 +155,7 @@ CELERY_TASK_ROUTES = {
     'chitrapat.tasks.resynthesize_developing_clusters': {'queue': 'llm'},
 }
 
+CORS_ALLOW_CREDENTIALS = True
 CORS_ALLOW_ALL_ORIGINS = os.environ.get('CORS_ALLOW_ALL_ORIGINS', 'False').lower() in (
     '1',
     'true',
