@@ -1,4 +1,5 @@
 from django.contrib.auth import authenticate, login, logout
+from django.middleware.csrf import get_token
 from django.shortcuts import get_object_or_404
 from rest_framework import permissions, status
 from rest_framework.response import Response
@@ -19,7 +20,13 @@ class AuthLoginView(APIView):
                 {'detail': 'Invalid credentials.'}, status=status.HTTP_401_UNAUTHORIZED
             )
         login(request, user)
-        return Response({'username': user.username, 'is_staff': user.is_staff})
+        return Response(
+            {
+                'username': user.username,
+                'is_staff': user.is_staff,
+                'csrf_token': get_token(request),
+            }
+        )
 
 
 class AuthLogoutView(APIView):
@@ -34,13 +41,17 @@ class AuthMeView(APIView):
     """Return current authenticated user info."""
 
     def get(self, request):
+        token = get_token(request)
         if not request.user.is_authenticated:
-            return Response({'authenticated': False, 'username': None, 'is_staff': False})
+            return Response(
+                {'authenticated': False, 'username': None, 'is_staff': False, 'csrf_token': token}
+            )
         return Response(
             {
                 'authenticated': True,
                 'username': request.user.username,
                 'is_staff': request.user.is_staff,
+                'csrf_token': token,
             }
         )
 

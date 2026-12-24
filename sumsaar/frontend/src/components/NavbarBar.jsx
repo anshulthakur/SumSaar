@@ -91,17 +91,19 @@ export default function NavbarBar({
                 <i className="bi bi-newspaper me-1" />
                 Reader Feed
               </Nav.Link>
-              <Nav.Link
-                active={activeMode === 'ops'}
-                onClick={() => handleModeSwitch('ops')}
-                style={{
-                  color: activeMode === 'ops' ? 'var(--accent-color)' : 'var(--text-color)',
-                  fontWeight: activeMode === 'ops' ? 600 : 400,
-                }}
-              >
-                <i className="bi bi-cpu me-1" />
-                Operations Console
-              </Nav.Link>
+              {user?.is_staff && (
+                <Nav.Link
+                  active={activeMode === 'ops'}
+                  onClick={() => handleModeSwitch('ops')}
+                  style={{
+                    color: activeMode === 'ops' ? 'var(--accent-color)' : 'var(--text-color)',
+                    fontWeight: activeMode === 'ops' ? 600 : 400,
+                  }}
+                >
+                  <i className="bi bi-cpu me-1" />
+                  Operations Console
+                </Nav.Link>
+              )}
             </Nav>
 
             {activeMode === 'reader' && (

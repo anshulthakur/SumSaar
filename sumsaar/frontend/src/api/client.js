@@ -2,16 +2,36 @@ const API_BASE =
   import.meta.env.VITE_API_BASE_URL ||
   `http://${typeof window !== 'undefined' ? window.location.hostname : 'localhost'}:8010/api`;
 
+let cachedCsrfToken = '';
+
+function getCookie(name) {
+  if (typeof document === 'undefined') return '';
+  const match = document.cookie.match(new RegExp(`(^| )${name}=([^;]+)`));
+  return match ? decodeURIComponent(match[2]) : '';
+}
+
 async function request(path, options = {}) {
+  const method = (options.method || 'GET').toUpperCase();
+  const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) };
+  if (method !== 'GET' && method !== 'HEAD') {
+    const csrfToken = getCookie('csrftoken') || cachedCsrfToken;
+    if (csrfToken) {
+      headers['X-CSRFToken'] = csrfToken;
+    }
+  }
   const res = await fetch(`${API_BASE}${path}`, {
     credentials: 'include',
-    headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
     ...options,
+    headers,
   });
   if (!res.ok) {
     throw new Error(`API ${res.status}: ${res.statusText}`);
   }
-  return res.json();
+  const data = await res.json();
+  if (data && typeof data === 'object' && data.csrf_token) {
+    cachedCsrfToken = data.csrf_token;
+  }
+  return data;
 }
 
 function toQuery(params = {}) {

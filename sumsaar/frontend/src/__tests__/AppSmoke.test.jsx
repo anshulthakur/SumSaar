@@ -6,9 +6,9 @@ import ReaderFeed from '../components/ReaderFeed';
 import OpsSourcesTab from '../components/ops/OpsSourcesTab';
 
 describe('NavbarBar', () => {
-  it('renders navigation and triggers Sign In modal', () => {
+  it('hides Operations Console for guests and shows it for staff', () => {
     const onOpenLogin = vi.fn();
-    render(
+    const { rerender } = render(
       <NavbarBar
         activeMode="reader"
         setActiveMode={vi.fn()}
@@ -26,9 +26,27 @@ describe('NavbarBar', () => {
     );
 
     expect(screen.getByText('Reader Feed')).toBeInTheDocument();
-    expect(screen.getByText('Operations Console')).toBeInTheDocument();
+    expect(screen.queryByText('Operations Console')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /sign in/i }));
     expect(onOpenLogin).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <NavbarBar
+        activeMode="reader"
+        setActiveMode={vi.fn()}
+        theme="light"
+        toggleTheme={vi.fn()}
+        searchQuery=""
+        setSearchQuery={vi.fn()}
+        onOpenPrefs={vi.fn()}
+        bookmarkedCount={2}
+        apiConnected
+        user={{ username: 'admin', is_staff: true }}
+        onOpenLogin={onOpenLogin}
+        onLogout={vi.fn()}
+      />
+    );
+    expect(screen.getByText('Operations Console')).toBeInTheDocument();
   });
 });
 

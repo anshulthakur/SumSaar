@@ -16,6 +16,18 @@ export default function OpsConfigTab({
 }) {
   const [editingSchedule, setEditingSchedule] = useState(null);
 
+  const persistSchedules = (nextSchedules, msg) => {
+    setBeatConfigs(nextSchedules);
+    if (apiConnected) {
+      api
+        .saveConfig({ schedules: nextSchedules })
+        .then(() => notify(msg))
+        .catch(() => notify('Failed to save schedule to backend'));
+    } else {
+      notify(msg);
+    }
+  };
+
   return (
     <>
       <Row className="g-3">
@@ -40,13 +52,16 @@ export default function OpsConfigTab({
                         id={`beat-enable-${b.id}`}
                         label={b.enabled ? 'Enabled' : 'Paused'}
                         checked={b.enabled}
-                        onChange={(e) =>
-                          setBeatConfigs((prev) =>
-                            prev.map((item) =>
-                              item.id === b.id ? { ...item, enabled: e.target.checked } : item
-                            )
-                          )
-                        }
+                        onChange={(e) => {
+                          const enabled = e.target.checked;
+                          const next = beatConfigs.map((item) =>
+                            item.id === b.id ? { ...item, enabled } : item
+                          );
+                          persistSchedules(
+                            next,
+                            `${enabled ? 'Enabled' : 'Paused'} "${b.task}"`
+                          );
+                        }}
                       />
                     </div>
                     <div
@@ -316,10 +331,10 @@ export default function OpsConfigTab({
         show={Boolean(editingSchedule)}
         onHide={() => setEditingSchedule(null)}
         onSave={(id, newCron) => {
-          setBeatConfigs((prev) =>
-            prev.map((item) => (item.id === id ? { ...item, cron: newCron } : item))
+          const next = beatConfigs.map((item) =>
+            item.id === id ? { ...item, cron: newCron } : item
           );
-          notify(`Updated schedule to "${newCron}"`);
+          persistSchedules(next, `Updated schedule to "${newCron}"`);
         }}
       />
     </>

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Badge, Button, Container, Form, ListGroup, Modal } from 'react-bootstrap';
+import { Badge, Button, Card, Container, Form, ListGroup, Modal } from 'react-bootstrap';
 import { api } from './api/client';
 import ArticleDetail from './components/ArticleDetail';
 import NavbarBar from './components/NavbarBar';
@@ -462,6 +462,24 @@ export default function App() {
               onToggleFollowStory={handleToggleFollowStory}
             />
           )
+        ) : !user?.is_staff ? (
+          <Card className="sumsaar-surface rounded-3 p-4 text-center mx-auto" style={{ maxWidth: '480px' }}>
+            <Card.Body>
+              <i className="bi bi-shield-lock fs-2 d-block mb-2 sumsaar-muted" />
+              <h5 className="fw-bold mb-2">Administrator Access Required</h5>
+              <p className="small sumsaar-muted mb-3">
+                The Operations Console is restricted to staff/admin accounts.
+              </p>
+              <div className="d-flex justify-content-center gap-2">
+                <Button variant="primary" size="sm" onClick={() => setShowLogin(true)}>
+                  Sign In as Admin
+                </Button>
+                <Button variant="outline-secondary" size="sm" onClick={() => navigate('/')}>
+                  Back to Reader Feed
+                </Button>
+              </div>
+            </Card.Body>
+          </Card>
         ) : (
           <OpsConsole
             stories={stories}
