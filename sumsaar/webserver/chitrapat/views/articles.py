@@ -1,6 +1,6 @@
 from django.contrib.postgres.search import SearchQuery
 from django.db.models import F, Func, IntegerField, Q
-from rest_framework import generics
+from rest_framework import generics, permissions
 from rest_framework.response import Response
 
 from chitrapat.models import RawArticle, SynthesizedArticle, UserProfile
@@ -11,7 +11,6 @@ from chitrapat.serializers import (
     SynthesizedArticleListSerializer,
 )
 from chitrapat.serializers.articles import build_user_interaction_map
-from .operations import OpsPermission
 from .pagination import StandardResultsPagination, apply_date_and_sort
 
 
@@ -128,7 +127,7 @@ class SynthesizedArticleDetailView(generics.RetrieveAPIView):
 class RawArticleListView(generics.ListAPIView):
     """List staged/archived RawArticle entries with pagination, date range, and sort."""
 
-    permission_classes = [OpsPermission]
+    permission_classes = [permissions.IsAdminUser]
     serializer_class = RawArticleListSerializer
     pagination_class = StandardResultsPagination
 

@@ -44,19 +44,10 @@ from chitrapat.tasks import (
 from .pagination import StandardResultsPagination, apply_date_and_sort
 
 
-class OpsPermission(permissions.BasePermission):
-    """Enforce staff-only access when OPS_REQUIRE_AUTH is enabled."""
-
-    def has_permission(self, request, view):
-        if not getattr(settings, 'OPS_REQUIRE_AUTH', True):
-            return True
-        return bool(request.user and request.user.is_staff)
-
-
 class FetchArticlesView(APIView):
     """Trigger on-demand RSS/source ingestion task."""
 
-    permission_classes = [OpsPermission]
+    permission_classes = [permissions.IsAdminUser]
 
     def post(self, request):
         fetch_articles_task.delay()
@@ -117,7 +108,7 @@ class _PercentileCont(Aggregate):
 class PipelineOverviewView(APIView):
     """Return high-level pipeline telemetry counts and 24h stage breakdown."""
 
-    permission_classes = [OpsPermission]
+    permission_classes = [permissions.IsAdminUser]
 
     def get(self, request):
         since_24h = timezone.now() - timedelta(hours=24)
@@ -219,7 +210,7 @@ class PipelineOverviewView(APIView):
 class DataSourceListCreateView(generics.ListCreateAPIView):
     """List or create DB-backed DataSource entries."""
 
-    permission_classes = [OpsPermission]
+    permission_classes = [permissions.IsAdminUser]
     queryset = DataSource.objects.order_by('-created_at')
     serializer_class = DataSourceSerializer
     pagination_class = StandardResultsPagination
@@ -239,7 +230,7 @@ class DataSourceListCreateView(generics.ListCreateAPIView):
 class DataSourceDetailView(generics.RetrieveUpdateDestroyAPIView):
     """Update (pause/blacklist/rate-limit) or delete a DataSource."""
 
-    permission_classes = [OpsPermission]
+    permission_classes = [permissions.IsAdminUser]
     queryset = DataSource.objects.all()
     serializer_class = DataSourceSerializer
 
@@ -247,7 +238,7 @@ class DataSourceDetailView(generics.RetrieveUpdateDestroyAPIView):
 class DataSourceFetchView(APIView):
     """Trigger an on-demand fetch for a single DataSource."""
 
-    permission_classes = [OpsPermission]
+    permission_classes = [permissions.IsAdminUser]
 
     def post(self, request, pk):
         source = get_object_or_404(DataSource, pk=pk)
@@ -261,7 +252,7 @@ class DataSourceFetchView(APIView):
 class DataSourceBulkActionView(APIView):
     """Bulk fetch or pause/resume multiple DataSources."""
 
-    permission_classes = [OpsPermission]
+    permission_classes = [permissions.IsAdminUser]
 
     def post(self, request):
         raw_ids = request.data.get('ids') or []
@@ -293,7 +284,7 @@ class DataSourceBulkActionView(APIView):
 class DataSourceEventsView(generics.ListAPIView):
     """List PipelineEvents for a specific DataSource with pagination, date range & sort."""
 
-    permission_classes = [OpsPermission]
+    permission_classes = [permissions.IsAdminUser]
     serializer_class = PipelineEventSerializer
     pagination_class = StandardResultsPagination
 
@@ -311,7 +302,7 @@ class DataSourceEventsView(generics.ListAPIView):
 class DataSourceArticlesView(generics.ListAPIView):
     """List RawArticles fetched from a specific DataSource with pagination, date range & sort."""
 
-    permission_classes = [OpsPermission]
+    permission_classes = [permissions.IsAdminUser]
     serializer_class = RawArticleListSerializer
     pagination_class = StandardResultsPagination
 
@@ -332,7 +323,7 @@ class DataSourceArticlesView(generics.ListAPIView):
 class PipelineEventListView(generics.ListAPIView):
     """List PipelineEvents for the LLM Job Monitor with pagination, date range & sort."""
 
-    permission_classes = [OpsPermission]
+    permission_classes = [permissions.IsAdminUser]
     serializer_class = PipelineEventSerializer
     pagination_class = StandardResultsPagination
 
@@ -367,7 +358,7 @@ class PipelineEventListView(generics.ListAPIView):
 class ClusterActionView(APIView):
     """Curate StoryCluster status (settle/archive) or trigger re-synthesis."""
 
-    permission_classes = [OpsPermission]
+    permission_classes = [permissions.IsAdminUser]
 
     def post(self, request, pk, action):
         cluster = get_object_or_404(StoryCluster, pk=pk)
@@ -389,7 +380,7 @@ class ClusterActionView(APIView):
 class ClusterItemsView(APIView):
     """Manually add or remove a RawArticle URL to/from a cluster's SynthesizedArticle."""
 
-    permission_classes = [OpsPermission]
+    permission_classes = [permissions.IsAdminUser]
 
     def post(self, request, pk):
         cluster = get_object_or_404(StoryCluster, pk=pk)
@@ -417,7 +408,7 @@ class ClusterItemsView(APIView):
 class ClusterLeadImageView(APIView):
     """Persist a selected lead_image onto the cluster's SynthesizedArticle."""
 
-    permission_classes = [OpsPermission]
+    permission_classes = [permissions.IsAdminUser]
 
     def post(self, request, pk):
         cluster = get_object_or_404(StoryCluster, pk=pk)
@@ -432,7 +423,7 @@ class ClusterLeadImageView(APIView):
 class ClusterSplitView(APIView):
     """Split selected source URLs into a new StoryCluster."""
 
-    permission_classes = [OpsPermission]
+    permission_classes = [permissions.IsAdminUser]
 
     def post(self, request, pk):
         cluster = get_object_or_404(StoryCluster, pk=pk)
@@ -472,7 +463,7 @@ class ClusterSplitView(APIView):
 class ClusterMergeView(APIView):
     """Merge another StoryCluster's sources into this cluster."""
 
-    permission_classes = [OpsPermission]
+    permission_classes = [permissions.IsAdminUser]
 
     def post(self, request, pk):
         target = get_object_or_404(StoryCluster, pk=pk)
@@ -501,7 +492,7 @@ class ClusterMergeView(APIView):
 class ClusterCompactView(APIView):
     """Trigger asynchronous compaction of overlapping developing clusters."""
 
-    permission_classes = [OpsPermission]
+    permission_classes = [permissions.IsAdminUser]
 
     def post(self, request):
         compact_developing_clusters.delay()
@@ -514,7 +505,7 @@ class ClusterCompactView(APIView):
 class KeywordAnalyticsView(APIView):
     """Return top ClusterEntity mentions over a selectable timeframe."""
 
-    permission_classes = [OpsPermission]
+    permission_classes = [permissions.IsAdminUser]
 
     def get(self, request):
         tf = request.query_params.get('timeframe', '24h')
@@ -534,7 +525,7 @@ class KeywordAnalyticsView(APIView):
 class RuntimeConfigView(APIView):
     """Read or update Beat schedules and RuntimeConfig knobs."""
 
-    permission_classes = [OpsPermission]
+    permission_classes = [permissions.IsAdminUser]
 
     def get(self, request):
         configs = RuntimeConfigSerializer(RuntimeConfig.objects.all(), many=True).data

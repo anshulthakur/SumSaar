@@ -813,18 +813,17 @@ class ExpandedCoverageTests(TestCase):
         )
 
     def test_ops_require_auth_and_raw_article_permissions(self):
-        with self.settings(OPS_REQUIRE_AUTH=True):
-            for endpoint in ['/api/pipeline/', '/api/sources/', '/api/raw-articles/', '/api/config/']:
-                res_anon = self.client.get(endpoint)
-                self.assertIn(res_anon.status_code, (status.HTTP_401_UNAUTHORIZED, status.HTTP_403_FORBIDDEN))
+        for endpoint in ['/api/pipeline/', '/api/sources/', '/api/raw-articles/', '/api/config/']:
+            res_anon = self.client.get(endpoint)
+            self.assertIn(res_anon.status_code, (status.HTTP_401_UNAUTHORIZED, status.HTTP_403_FORBIDDEN))
 
-            self.client.force_authenticate(user=self.reader)
-            res_reader = self.client.get('/api/pipeline/')
-            self.assertEqual(res_reader.status_code, status.HTTP_403_FORBIDDEN)
+        self.client.force_authenticate(user=self.reader)
+        res_reader = self.client.get('/api/pipeline/')
+        self.assertEqual(res_reader.status_code, status.HTTP_403_FORBIDDEN)
 
-            self.client.force_authenticate(user=self.staff)
-            res_staff = self.client.get('/api/pipeline/')
-            self.assertEqual(res_staff.status_code, status.HTTP_200_OK)
+        self.client.force_authenticate(user=self.staff)
+        res_staff = self.client.get('/api/pipeline/')
+        self.assertEqual(res_staff.status_code, status.HTTP_200_OK)
 
     def test_auth_me_login_logout_and_hybrid_search_flags(self):
         res_me_anon = self.client.get('/api/auth/me/')
@@ -942,11 +941,15 @@ class ExpandedCoverageTests(TestCase):
         self.assertEqual(res_stage.data['results'][0]['stage'], 'fetch')
 
     def test_telemetry_noop_when_otel_endpoint_unset(self):
-        from sumsaar.telemetry import init_llm_telemetry, trace_span
+        import sumsaar.telemetry as telemetry
 
-        with patch.dict('os.environ', {'OTEL_EXPORTER_OTLP_ENDPOINT': ''}, clear=False):
-            self.assertFalse(init_llm_telemetry())
-            with trace_span('noop_span', {'k': 'v'}) as span:
+        with (
+            patch.object(telemetry, '_tracer', None),
+            patch.object(telemetry, '_initialized', False),
+            patch.dict('os.environ', {'OTEL_EXPORTER_OTLP_ENDPOINT': ''}, clear=False),
+        ):
+            self.assertFalse(telemetry.init_llm_telemetry())
+            with telemetry.trace_span('noop_span', {'k': 'v'}) as span:
                 self.assertIsNone(span)
 
     def test_articles_filter_by_cluster_id_and_status(self):

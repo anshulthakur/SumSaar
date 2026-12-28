@@ -6,6 +6,7 @@ from celery import shared_task
 from django.utils import timezone
 
 from chitrapat.models import PipelineEvent, RawArticle, RuntimeConfig, StoryCluster
+from sumsaar.ingestion.storage import get_storage_backend
 from sumsaar.settings import RAW_ARTICLE_RETENTION_DAYS
 
 logger = logging.getLogger(__name__)
@@ -85,8 +86,6 @@ def compact_developing_clusters(max_distance: float = 0.28, limit: int = 50):
 )
 def archive_expired_raw_articles():
     """Compress & offload RawArticle payloads older than N days to cold storage."""
-    from sumsaar.ingestion.storage import get_storage_backend
-
     cfg = RuntimeConfig.objects.filter(key='RAW_ARTICLE_RETENTION_DAYS').first()
     days = int(cfg.value) if cfg and isinstance(cfg.value, (int, float, str)) else RAW_ARTICLE_RETENTION_DAYS
     cutoff = timezone.now() - timedelta(days=days)

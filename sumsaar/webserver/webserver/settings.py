@@ -32,12 +32,6 @@ SECRET_KEY = os.environ.get('DJANGO_SECRET_KEY') or (
 if not SECRET_KEY:
     raise ImproperlyConfigured('DJANGO_SECRET_KEY must be set when DJANGO_DEBUG is False.')
 
-OPS_REQUIRE_AUTH = os.environ.get('OPS_REQUIRE_AUTH', 'True').lower() in (
-    '1',
-    'true',
-    'yes',
-)
-
 ALLOWED_HOSTS = [
     h.strip()
     for h in os.environ.get('DJANGO_ALLOWED_HOSTS', 'localhost,127.0.0.1,django').split(',')
