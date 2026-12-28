@@ -2,9 +2,15 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import NavbarBar from '../components/NavbarBar';
 import ArticleDetail from '../components/ArticleDetail';
+import ClusterGraph from '../components/ClusterGraph';
 import ProfilePage from '../components/ProfilePage';
 import ReaderFeed from '../components/ReaderFeed';
+import { LoginModal } from '../components/ReaderModals';
 import OpsSourcesTab from '../components/ops/OpsSourcesTab';
+import OpsWorkbenchTab from '../components/ops/OpsWorkbenchTab';
+import OpsJobsTab, { formatDuration } from '../components/ops/OpsJobsTab';
+import OpsOverviewTab from '../components/ops/OpsOverviewTab';
+import { api } from '../api/client';
 
 describe('NavbarBar', () => {
   it('hides Operations Console for guests and shows it for staff', () => {
@@ -481,5 +487,264 @@ describe('ProfilePage', () => {
     expect(onToggleFollowTopic).toHaveBeenCalledWith('Israel');
     fireEvent.click(screen.getByRole('button', { name: 'Cricket' }));
     expect(onToggleExcludeTopic).toHaveBeenCalledWith('Cricket');
+  });
+});
+
+describe('Section J Expanded Frontend Coverage', () => {
+  it('requires confirmation before pausing a source in OpsSourcesTab', () => {
+    const setConfirmAction = vi.fn();
+    const onToggleFeedStatus = vi.fn();
+    render(
+      <OpsSourcesTab
+        feeds={[
+          {
+            id: 10,
+            name: 'Reuters',
+            url: 'https://reuters.com/rss',
+            source_type: 'rss',
+            status: 'active',
+            health: 'healthy',
+            last_fetch: 'Just now',
+            avg_latency_ms: 120,
+            stage_counts: { fetch_ok: 1, staged_ok: 1, clustered: 1 },
+            error_breakdown: [],
+          },
+        ]}
+        onOpenInspector={vi.fn()}
+        onTriggerFeedFetch={vi.fn()}
+        onBulkAction={vi.fn()}
+        onToggleFeedStatus={onToggleFeedStatus}
+        onAddSource={vi.fn()}
+        onEditSource={vi.fn()}
+        onDeleteSource={vi.fn()}
+        setConfirmAction={setConfirmAction}
+        notify={vi.fn()}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Pause' }));
+    expect(setConfirmAction).toHaveBeenCalledTimes(1);
+    expect(setConfirmAction.mock.calls[0][0].message).toContain('Reuters');
+    expect(onToggleFeedStatus).not.toHaveBeenCalled();
+  });
+
+  it('wires Compact Clusters confirmation, Settle confirmation, and Split/Merge modal in OpsWorkbenchTab', () => {
+    const setConfirmAction = vi.fn();
+    const mockApi = {
+      compactClusters: vi.fn(() => Promise.resolve({})),
+      splitCluster: vi.fn(() => Promise.resolve({ new_cluster_id: 99 })),
+      mergeCluster: vi.fn(() => Promise.resolve({})),
+      setClusterLeadImage: vi.fn(() => Promise.resolve({})),
+      clusterAction: vi.fn(() => Promise.resolve({})),
+    };
+    const stories = [
+      {
+        cluster_id: 11,
+        headline: 'Cluster 11',
+        status: 'developing',
+        topics: ['AI'],
+        paragraphs: ['Body'],
+        sources: [
+          {
+            id: 1,
+            raw_article_id: 101,
+            outlet: 'a.com',
+            title: 'Source A',
+            url: 'https://a.com/1',
+            l2_similarity: '0.9',
+            ner_entities: [],
+          },
+          {
+            id: 2,
+            raw_article_id: 102,
+            outlet: 'b.com',
+            title: 'Source B',
+            url: 'https://b.com/2',
+            l2_similarity: '0.88',
+            ner_entities: [],
+          },
+        ],
+      },
+      {
+        cluster_id: 12,
+        headline: 'Cluster 12',
+        status: 'settled',
+        topics: ['Policy'],
+        paragraphs: ['Body 2'],
+        sources: [],
+      },
+    ];
+    render(
+      <OpsWorkbenchTab
+        stories={stories}
+        unclustered={[]}
+        selectedClusterId={11}
+        setSelectedClusterId={vi.fn()}
+        apiConnected
+        api={mockApi}
+        onUpdateClusterStatus={vi.fn()}
+        onAddArticleToCluster={vi.fn()}
+        onRemoveArticleFromCluster={vi.fn()}
+        onSetClusterLeadImage={vi.fn()}
+        onRefreshStories={vi.fn()}
+        onInspectSource={vi.fn()}
+        setConfirmAction={setConfirmAction}
+        notify={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /compact clusters/i }));
+    expect(setConfirmAction).toHaveBeenCalledTimes(1);
+    expect(setConfirmAction.mock.calls[0][0].message).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Settle' }));
+    expect(setConfirmAction).toHaveBeenCalledTimes(2);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Split / Merge' }));
+    expect(screen.getByText(/Split \/ Merge Cluster #11/i)).toBeInTheDocument();
+  });
+
+  it('submits LoginModal on form submit and renders ClusterGraph with CSS variable fills', () => {
+    const onLogin = vi.fn(() => Promise.resolve());
+    const { container } = render(
+      <>
+        <LoginModal show onHide={vi.fn()} onLogin={onLogin} />
+        <ClusterGraph
+          stories={[
+            {
+              cluster_id: 5,
+              headline: 'Graph Story',
+              status: 'developing',
+              topics: ['Energy'],
+              sources: [{ id: 1, outlet: 'bbc.com', l2_similarity: '0.9' }],
+            },
+          ]}
+          selectedClusterId={5}
+          onSelectCluster={vi.fn()}
+        />
+      </>
+    );
+
+    const inputs = document.querySelectorAll('.modal input');
+    fireEvent.change(inputs[0], { target: { value: 'admin' } });
+    fireEvent.change(inputs[1], { target: { value: 'password' } });
+    fireEvent.submit(inputs[0].closest('form'));
+    expect(onLogin).toHaveBeenCalledWith('admin', 'password');
+
+    const circle = container.querySelector('circle');
+    expect(circle?.getAttribute('fill')).toContain('var(--bs-warning');
+    expect(typeof api.splitCluster).toBe('function');
+    expect(typeof api.mergeCluster).toBe('function');
+  });
+
+  it('renders OpsJobsTab with timestamps, humanized durations, and stage action labels', () => {
+    expect(formatDuration(450)).toBe('450 ms');
+    expect(formatDuration(12400)).toBe('12.4 s');
+    expect(formatDuration(135000)).toBe('2m 15s');
+
+    render(
+      <OpsJobsTab
+        liveEvents={[
+          {
+            id: 2378,
+            feed_id: 42,
+            stage: 'llm',
+            outcome: 'ok',
+            duration_ms: 12400,
+            detail: 'StoryUpdater merged RawArticle #99',
+            created_at: '2026-12-28T07:30:00Z',
+          },
+        ]}
+        eventsTotal={1}
+        eventsQuery={{ page: 1, sort: 'newest', dateFrom: '', dateTo: '', q: '', stage: 'all' }}
+        setEventsQuery={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText(/#2378 · feed:42/)).toBeInTheDocument();
+    expect(screen.getByText('12.4 s')).toBeInTheDocument();
+    expect(screen.getByText('LLM · StoryUpdater')).toBeInTheDocument();
+    expect(screen.getByText('Timestamp')).toBeInTheDocument();
+  });
+
+  it('renders Flower and Phoenix observability deep-links in OpsOverviewTab', () => {
+    render(
+      <OpsOverviewTab
+        liveOverview={{
+          raw_articles: 10,
+          clusters_by_status: { developing: 2, settled: 3 },
+          synthesized_articles: 5,
+          queues: [],
+          stage_breakdown_24h: [],
+          hardware_and_models: {
+            embedder: 'bge-small',
+            reranker: 'bge-reranker',
+            embedder_device: 'cpu',
+            llm: { compute_mode: 'cpu', ram_used_gb: 2 },
+          },
+        }}
+        knobs={{
+          openaiBaseUrl: 'http://localhost:11434/v1',
+          summaryLlm: 'qwen3.5:4b',
+          reasoningLevel: 'off',
+          numCtx: 8192,
+        }}
+      />
+    );
+    expect(screen.getByRole('button', { name: /flower/i })).toHaveAttribute('href', expect.stringContaining(':5555'));
+    expect(screen.getByRole('button', { name: /phoenix traces/i })).toHaveAttribute('href', expect.stringContaining(':6006'));
+  });
+
+  it('supports sorting and status filtering in OpsWorkbenchTab and humanizes latency in OpsSourcesTab', () => {
+    render(
+      <>
+        <OpsWorkbenchTab
+          stories={[
+            { cluster_id: 2, headline: 'Beta Cluster', status: 'settled', topics: [], paragraphs: ['p'], sources: [] },
+            { cluster_id: 10, headline: 'Alpha Cluster', status: 'developing', topics: [], paragraphs: ['p'], sources: [{ id: 1, outlet: 'a.com', title: 'A', url: 'https://a.com', ner_entities: [] }] },
+          ]}
+          unclustered={[]}
+          selectedClusterId={10}
+          setSelectedClusterId={vi.fn()}
+          apiConnected
+          api={{}}
+          onUpdateClusterStatus={vi.fn()}
+          onAddArticleToCluster={vi.fn()}
+          onRemoveArticleFromCluster={vi.fn()}
+          onInspectSource={vi.fn()}
+          setConfirmAction={vi.fn()}
+          notify={vi.fn()}
+        />
+        <OpsSourcesTab
+          feeds={[
+            {
+              id: 1,
+              name: 'BBC',
+              url: 'https://bbc.com/rss',
+              source_type: 'rss',
+              status: 'active',
+              health: 'healthy',
+              last_fetch: 'Never',
+              avg_latency_ms: 1840,
+              stage_counts: { fetch_ok: 1, staged_ok: 1, clustered: 1 },
+              error_breakdown: [],
+            },
+          ]}
+          onOpenInspector={vi.fn()}
+          onTriggerFeedFetch={vi.fn()}
+          onBulkAction={vi.fn()}
+          onToggleFeedStatus={vi.fn()}
+          onAddSource={vi.fn()}
+          onEditSource={vi.fn()}
+          onDeleteSource={vi.fn()}
+          setConfirmAction={vi.fn()}
+          notify={vi.fn()}
+        />
+      </>
+    );
+
+    const statusSelect = screen.getByLabelText('Filter cluster status');
+    fireEvent.change(statusSelect, { target: { value: 'settled' } });
+    expect(screen.getByText('Story Clusters (1)')).toBeInTheDocument();
+    expect(screen.getByText('1.8 s')).toBeInTheDocument();
   });
 });

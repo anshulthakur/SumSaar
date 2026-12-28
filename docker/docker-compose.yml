@@ -34,12 +34,14 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+    env_file:
+      - image_env
 
   celery-ingestion:
     build:
       context: .
       dockerfile: ./Celery_Dockerfile
-    command: celery -A webserver worker -l info -Q ingestion --concurrency=4
+    command: celery -A webserver worker -E -l info -Q ingestion --concurrency=4
     volumes:
       - ../:/app
     depends_on:
@@ -64,7 +66,7 @@ services:
     build:
       context: .
       dockerfile: ./Celery_Dockerfile
-    command: celery -A webserver worker -l info -Q llm --concurrency=1
+    command: celery -A webserver worker -E -l info -Q llm --concurrency=1
     volumes:
       - ../:/app
     depends_on:
@@ -100,6 +102,8 @@ services:
 
   postgres:
     image: pgvector/pgvector:pg18
+    env_file:
+      - image_env
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-nayak}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-testing@123}
@@ -147,6 +151,30 @@ services:
       - django
     restart: always
 
+  flower:
+    image: mher/flower:2.0
+    profiles: ["observability"]
+    command: celery --broker=redis://redis:6379/0 flower --port=5555
+    ports:
+      - "5555:5555"
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  phoenix:
+    image: arizephoenix/phoenix:latest
+    profiles: ["observability"]
+    environment:
+      PHOENIX_WORKING_DIR: /mnt/data
+      PHOENIX_ENABLE_AUTH: "false"
+    volumes:
+      - phoenix-data:/mnt/data
+    ports:
+      - "6006:6006"
+      - "4317:4317"
+    restart: unless-stopped
+
 volumes:
   postgres-data:
     driver: local
@@ -154,3 +182,4 @@ volumes:
       o: bind
       type: none
       device: ./postgres-data
+  phoenix-data:

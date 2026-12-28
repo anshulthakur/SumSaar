@@ -11,6 +11,7 @@ class StoryCluster(models.Model):
         ('developing', 'Developing'),
         ('settled', 'Settled'),
         ('archived', 'Archived'),
+        ('merged', 'Merged'),
     ]
     HORIZON_CHOICES = [
         ('breaking', 'Breaking (48-72h)'),
@@ -25,6 +26,11 @@ class StoryCluster(models.Model):
         max_length=20, choices=HORIZON_CHOICES, default='breaking'
     )
     last_updated = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=['status', 'last_updated']),
+        ]
 
     def __str__(self):
         return self.title
@@ -68,6 +74,8 @@ class SynthesizedArticle(models.Model):
     class Meta:
         indexes = [
             GinIndex(fields=['search_vector'], name='synth_search_vector_gin'),
+            models.Index(fields=['created_at']),
+            models.Index(fields=['updated_at']),
         ]
 
     def __str__(self):

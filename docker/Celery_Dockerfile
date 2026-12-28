@@ -2,7 +2,6 @@ FROM python:3.12-slim
 
 ENV PYTHONUNBUFFERED=1
 ENV PYTHONPATH="${PYTHONPATH}:/app"
-ENV NLTK_DATA=/usr/share/nltk_data
 ENV DEBIAN_FRONTEND=noninteractive
 ENV TZ=Asia/Kolkata
 ENV FASTEMBED_CACHE_PATH=/opt/fastembed-cache
@@ -18,11 +17,10 @@ RUN apt-get update && apt-get install -y \
     tzdata \
     && rm -rf /var/lib/apt/lists/*
 
-COPY requirements.txt /tmp/requirements.txt
-RUN pip install --no-cache-dir --prefer-binary --break-system-packages -r /tmp/requirements.txt \
+COPY requirements-django.txt /tmp/requirements-django.txt
+COPY requirements-celery.txt /tmp/requirements-celery.txt
+RUN pip install --no-cache-dir --prefer-binary --break-system-packages -r /tmp/requirements-celery.txt \
     && python3 -m spacy download en_core_web_sm
-
-COPY nltk_data /usr/share/nltk_data
 
 # Pre-download CPU ONNX FastEmbed model
 RUN mkdir -p /opt/fastembed-cache \

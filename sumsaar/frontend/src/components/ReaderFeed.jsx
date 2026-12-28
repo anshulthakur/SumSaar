@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Badge, Button, ButtonGroup, Card, Col, Form, Pagination, Row } from 'react-bootstrap';
-import { ALL_TOPICS } from '../data/mockData';
+import { ALL_TOPICS } from '../constants/topics';
 
 export default function ReaderFeed({
   stories,
@@ -27,6 +27,9 @@ export default function ReaderFeed({
   setSortOrder: setControlledSortOrder,
   wireMode: controlledWireMode,
   setWireMode: setControlledWireMode,
+  serverPage = 1,
+  serverTotalCount = 0,
+  onServerPageChange,
 }) {
   const [currentPage, setCurrentPage] = useState(1);
   const [localPageSize, setLocalPageSize] = useState(8);
@@ -117,7 +120,7 @@ export default function ReaderFeed({
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [selectedTopic, statusFilter, feedMode, searchQuery, pageSize, sortOrder, dateFrom, dateTo]);
+  }, [selectedTopic, statusFilter, feedMode, wireMode, searchQuery, pageSize, sortOrder, dateFrom, dateTo]);
 
   const showTopicalSections =
     feedMode === 'following' && !searchQuery.trim() && selectedTopic === 'All';
@@ -529,25 +532,51 @@ export default function ReaderFeed({
               </Form.Select>
             </div>
 
-            <Pagination size="sm" className="mb-0">
-              <Pagination.Prev
-                disabled={safePage <= 1}
-                onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-              />
-              {Array.from({ length: totalPages }, (_, idx) => idx + 1).map((page) => (
-                <Pagination.Item
-                  key={page}
-                  active={page === safePage}
-                  onClick={() => setCurrentPage(page)}
-                >
-                  {page}
-                </Pagination.Item>
-              ))}
-              <Pagination.Next
-                disabled={safePage >= totalPages}
-                onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-              />
-            </Pagination>
+            <div className="d-flex flex-wrap align-items-center gap-2">
+              {serverTotalCount > stories.length && onServerPageChange && (
+                <div className="d-flex align-items-center gap-1 small sumsaar-muted">
+                  <Button
+                    size="sm"
+                    variant="outline-secondary"
+                    disabled={serverPage <= 1}
+                    onClick={() => onServerPageChange(serverPage - 1)}
+                  >
+                    ‹ Prev 50
+                  </Button>
+                  <span>
+                    Batch {serverPage}/{Math.max(1, Math.ceil(serverTotalCount / 50))} ({serverTotalCount} total)
+                  </span>
+                  <Button
+                    size="sm"
+                    variant="outline-secondary"
+                    disabled={serverPage >= Math.ceil(serverTotalCount / 50)}
+                    onClick={() => onServerPageChange(serverPage + 1)}
+                  >
+                    Next 50 ›
+                  </Button>
+                </div>
+              )}
+
+              <Pagination size="sm" className="mb-0">
+                <Pagination.Prev
+                  disabled={safePage <= 1}
+                  onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                />
+                {Array.from({ length: totalPages }, (_, idx) => idx + 1).map((page) => (
+                  <Pagination.Item
+                    key={page}
+                    active={page === safePage}
+                    onClick={() => setCurrentPage(page)}
+                  >
+                    {page}
+                  </Pagination.Item>
+                ))}
+                <Pagination.Next
+                  disabled={safePage >= totalPages}
+                  onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                />
+              </Pagination>
+            </div>
           </div>
         </>
       )}

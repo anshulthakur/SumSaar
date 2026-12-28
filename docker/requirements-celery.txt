@@ -1,0 +1,7 @@
+-r requirements-django.txt
+feedparser
+beautifulsoup4
+html5lib
+lxml-html-clean
+playwright
+trafilatura

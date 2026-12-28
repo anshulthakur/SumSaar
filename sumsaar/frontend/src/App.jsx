@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react';
-import { Badge, Button, Card, Container, Form, ListGroup, Modal } from 'react-bootstrap';
+import { Alert, Button, Card, Container, Spinner } from 'react-bootstrap';
 import { api } from './api/client';
 import ArticleDetail from './components/ArticleDetail';
 import NavbarBar from './components/NavbarBar';
 import OpsConsole from './components/OpsConsole';
 import ProfilePage from './components/ProfilePage';
 import ReaderFeed from './components/ReaderFeed';
-import { ALL_TOPICS, MOCK_FEEDS, MOCK_STORIES, MOCK_UNCLUSTERED_ARTICLES } from './data/mockData';
+import { LoginModal, PreferencesModal } from './components/ReaderModals';
+import { ALL_TOPICS } from './constants/topics';
 
 const VALID_PAGE_SIZES = [4, 8, 12, 24, 40];
 
@@ -46,9 +47,11 @@ export default function App() {
   );
   const [activeMode, setActiveMode] = useState(initialRoute.mode);
   const [opsTab, setOpsTab] = useState(initialRoute.opsTab);
-  const [stories, setStories] = useState(MOCK_STORIES);
-  const [feeds, setFeeds] = useState(MOCK_FEEDS);
-  const [unclustered, setUnclustered] = useState(MOCK_UNCLUSTERED_ARTICLES);
+  const [stories, setStories] = useState([]);
+  const [feeds, setFeeds] = useState([]);
+  const [unclustered, setUnclustered] = useState([]);
+  const [initialLoading, setInitialLoading] = useState(true);
+  const [appError, setAppError] = useState(null);
   const [selectedStoryId, setSelectedStoryId] = useState(initialRoute.storyId);
 
   const [selectedTopic, setSelectedTopic] = useState('All');
@@ -61,6 +64,8 @@ export default function App() {
   const [showPrefs, setShowPrefs] = useState(false);
   const [topTopicsCount, setTopTopicsCount] = useState(12);
   const [pageSize, setPageSize] = useState(readPageSizeCookie);
+  const [serverPage, setServerPage] = useState(1);
+  const [serverTotalCount, setServerTotalCount] = useState(0);
   const [apiConnected, setApiConnected] = useState(false);
   const [searchResults, setSearchResults] = useState(null);
   const [topicResults, setTopicResults] = useState(null);
@@ -69,8 +74,6 @@ export default function App() {
   const [fetchedStory, setFetchedStory] = useState(null);
   const [user, setUser] = useState(null);
   const [showLogin, setShowLogin] = useState(false);
-  const [loginCreds, setLoginCreds] = useState({ username: '', password: '' });
-  const [loginError, setLoginError] = useState('');
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -131,6 +134,7 @@ export default function App() {
         url: src.url,
         published_at: src.published_at || '',
         fetched_at: src.fetched_at ? new Date(src.fetched_at).toLocaleString() : '',
+        fetched_at_iso: src.fetched_at || '',
         l2_similarity: '—',
         ner_entities: src.ner_entities || a.cluster_entities || [],
         image: src.lead_image
@@ -191,6 +195,7 @@ export default function App() {
     status: s.is_blacklisted ? 'blacklisted' : s.is_active ? 'active' : 'paused',
     health: s.health || (s.is_blacklisted ? 'failing' : 'healthy'),
     last_fetch: s.last_watermark ? new Date(s.last_watermark).toLocaleString() : 'Never',
+    last_watermark_iso: s.last_watermark || '',
     avg_latency_ms: s.avg_latency_ms || 0,
     items_24h: s.stage_counts?.staged_ok || 0,
     failures: s.stage_counts?.fetch_err || 0,
@@ -201,6 +206,19 @@ export default function App() {
     recent_events: [],
   });
 
+  const applyUserPrefs = (prefs) => {
+    if (!prefs) return;
+    setFollowedTopics(prefs.followed_topics || []);
+    setExcludedTopics(prefs.excluded_topics || []);
+    if (prefs.page_size && VALID_PAGE_SIZES.includes(Number(prefs.page_size))) {
+      const ps = Number(prefs.page_size);
+      setPageSize(ps);
+      writePageSizeCookie(ps);
+    }
+    if (prefs.default_sort) setSortOrder(prefs.default_sort);
+    if (prefs.theme === 'light' || prefs.theme === 'dark') setTheme(prefs.theme);
+  };
+
   useEffect(() => {
     let active = true;
     (async () => {
@@ -210,7 +228,7 @@ export default function App() {
         setApiConnected(true);
         const [articlesRes, sourcesRes, rawRes, authRes, cfgRes] = await Promise.all([
           api.getArticles({ page_size: 50 }),
-          api.getSources(),
+          api.getSources().catch(() => []),
           api.getRawArticles({ page_size: 50 }).catch(() => ({ results: [] })),
           api.authMe().catch(() => null),
           api.getConfig().catch(() => null),
@@ -222,27 +240,18 @@ export default function App() {
         }
         if (authRes?.authenticated) {
           setUser(authRes);
-          api
-            .getPreferences()
-            .then((prefs) => {
-              if (active && prefs) {
-                setFollowedTopics(prefs.followed_topics || []);
-                setExcludedTopics(prefs.excluded_topics || []);
-                if (prefs.page_size && VALID_PAGE_SIZES.includes(Number(prefs.page_size))) {
-                  const ps = Number(prefs.page_size);
-                  setPageSize(ps);
-                  writePageSizeCookie(ps);
-                }
-              }
-            })
-            .catch(() => {});
+          api.getPreferences().then((prefs) => active && applyUserPrefs(prefs)).catch(() => {});
         }
         const articlesList = Array.isArray(articlesRes) ? articlesRes : articlesRes?.results || [];
+        setServerTotalCount(
+          Array.isArray(articlesRes) ? articlesList.length : articlesRes?.count || articlesList.length
+        );
         if (Array.isArray(articlesList)) {
           setStories(articlesList.map(mapArticle));
         }
-        if (Array.isArray(sourcesRes)) {
-          setFeeds(sourcesRes.map(mapFeed));
+        const sourcesList = Array.isArray(sourcesRes) ? sourcesRes : sourcesRes?.results || [];
+        if (Array.isArray(sourcesList)) {
+          setFeeds(sourcesList.map(mapFeed));
         }
         const rawList = Array.isArray(rawRes) ? rawRes : rawRes?.results || [];
         if (Array.isArray(rawList)) {
@@ -263,7 +272,12 @@ export default function App() {
           );
         }
       } catch {
-        if (active) setApiConnected(false);
+        if (active) {
+          setApiConnected(false);
+          setAppError('Unable to connect to the SumSaar backend API.');
+        }
+      } finally {
+        if (active) setInitialLoading(false);
       }
     })();
     return () => {
@@ -300,13 +314,14 @@ export default function App() {
       selectedTopic === 'All' &&
       sortOrder === 'last_modified' &&
       wireMode === 'all' &&
-      feedMode !== 'following'
+      feedMode !== 'following' &&
+      serverPage === 1
     ) {
       setTopicResults(null);
       return;
     }
     let active = true;
-    const params = { sort: sortOrder, page_size: 50 };
+    const params = { sort: sortOrder, page: serverPage, page_size: 50 };
     if (selectedTopic !== 'All') {
       params.topic = selectedTopic;
     }
@@ -324,17 +339,37 @@ export default function App() {
       .then((res) => {
         if (!active) return;
         const list = Array.isArray(res) ? res : res?.results || [];
+        setServerTotalCount(Array.isArray(res) ? list.length : res?.count || list.length);
         setTopicResults(list.map(mapArticle));
       })
       .catch(() => {
-        if (active) setTopicResults(null);
+        if (active) {
+          setTopicResults(null);
+          setAppError('Failed to fetch filtered stories from server.');
+        }
       });
     return () => {
       active = false;
     };
-  }, [selectedTopic, sortOrder, wireMode, feedMode, followedTopics, apiConnected]);
+  }, [selectedTopic, sortOrder, wireMode, feedMode, followedTopics, serverPage, apiConnected]);
 
-  const toggleTheme = () => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
+  const toggleTheme = () => {
+    const next = theme === 'dark' ? 'light' : 'dark';
+    setTheme(next);
+    if (apiConnected && user?.authenticated) {
+      api.savePreferences({ theme: next }).catch(() => setAppError('Failed to sync theme preference.'));
+    }
+  };
+
+  const handleSortOrderChange = (nextSort) => {
+    setSortOrder(nextSort);
+    setServerPage(1);
+    if (apiConnected && user?.authenticated) {
+      api
+        .savePreferences({ default_sort: nextSort })
+        .catch(() => setAppError('Failed to sync sort preference.'));
+    }
+  };
 
   const updateStoryInState = (id, updater) => {
     setStories((prev) => prev.map((s) => (s.id === id ? updater(s) : s)));
@@ -352,21 +387,34 @@ export default function App() {
       likes: s.liked ? Math.max(0, (s.likes || 1) - 1) : (s.likes || 0) + 1,
     }));
     if (apiConnected && isSignedIn) {
-      api.interactArticle(id, 'like').catch(() => {});
+      api.interactArticle(id, 'like').catch(() => {
+        updateStoryInState(id, (s) => ({
+          ...s,
+          liked: !s.liked,
+          likes: s.liked ? Math.max(0, (s.likes || 1) - 1) : (s.likes || 0) + 1,
+        }));
+        setAppError('Failed to update like.');
+      });
     }
   };
 
   const handleToggleBookmark = (id) => {
     updateStoryInState(id, (s) => ({ ...s, bookmarked: !s.bookmarked }));
     if (apiConnected && isSignedIn) {
-      api.interactArticle(id, 'bookmark').catch(() => {});
+      api.interactArticle(id, 'bookmark').catch(() => {
+        updateStoryInState(id, (s) => ({ ...s, bookmarked: !s.bookmarked }));
+        setAppError('Failed to update bookmark.');
+      });
     }
   };
 
   const handleToggleFollowStory = (id) => {
     updateStoryInState(id, (s) => ({ ...s, following: !s.following }));
     if (apiConnected && isSignedIn) {
-      api.interactArticle(id, 'follow').catch(() => {});
+      api.interactArticle(id, 'follow').catch(() => {
+        updateStoryInState(id, (s) => ({ ...s, following: !s.following }));
+        setAppError('Failed to update story follow.');
+      });
     }
   };
 
@@ -468,14 +516,25 @@ export default function App() {
     }
   };
 
-  const toggleTopicList = (topic, list, setList, otherList, setOtherList) => {
-    if (list.includes(topic)) {
-      setList(list.filter((t) => t !== topic));
-    } else {
-      setList([...list, topic]);
-      if (otherList.includes(topic)) {
-        setOtherList(otherList.filter((t) => t !== topic));
-      }
+  const toggleTopicList = (topic, list, setList, otherList, setOtherList, isFollowAction) => {
+    const prevList = list;
+    const prevOther = otherList;
+    const nextList = list.includes(topic) ? list.filter((t) => t !== topic) : [...list, topic];
+    const nextOther =
+      !list.includes(topic) && otherList.includes(topic)
+        ? otherList.filter((t) => t !== topic)
+        : otherList;
+    setList(nextList);
+    if (nextOther !== otherList) setOtherList(nextOther);
+    if (apiConnected && isSignedIn) {
+      const payload = isFollowAction
+        ? { followed_topics: nextList, excluded_topics: nextOther }
+        : { excluded_topics: nextList, followed_topics: nextOther };
+      api.savePreferences(payload).catch(() => {
+        setList(prevList);
+        setOtherList(prevOther);
+        setAppError('Failed to save topic preferences.');
+      });
     }
   };
 
@@ -521,10 +580,7 @@ export default function App() {
         bookmarkedCount={bookmarkedStories.length}
         apiConnected={apiConnected}
         user={user}
-        onOpenLogin={() => {
-          setLoginError('');
-          setShowLogin(true);
-        }}
+        onOpenLogin={() => setShowLogin(true)}
         onLogout={() => {
           api.authLogout().catch(() => {});
           setUser(null);
@@ -535,6 +591,7 @@ export default function App() {
           setStatusFilter('all');
           setFeedMode('all');
           setWireMode('all');
+          setServerPage(1);
           setSortOrder('last_modified');
           setTopicResults(null);
           setSearchResults(null);
@@ -546,14 +603,25 @@ export default function App() {
               .then((res) => {
                 const list = Array.isArray(res) ? res : res?.results || [];
                 setStories(list.map(mapArticle));
+                setServerTotalCount(Array.isArray(res) ? list.length : res?.count || list.length);
               })
-              .catch(() => {});
+              .catch(() => setAppError('Failed to refresh stories.'));
           }
         }}
       />
 
       <Container fluid="xl" className="py-4 flex-grow-1">
-        {activeMode === 'reader' ? (
+        {appError && (
+          <Alert variant="danger" dismissible onClose={() => setAppError(null)} className="py-2 mb-3">
+            {appError}
+          </Alert>
+        )}
+        {initialLoading ? (
+          <div className="d-flex justify-content-center align-items-center py-5">
+            <Spinner animation="border" size="sm" className="me-2" />
+            <span className="small sumsaar-muted">Loading SumSaar feed...</span>
+          </div>
+        ) : activeMode === 'reader' ? (
           selectedStory ? (
             <ArticleDetail
               story={selectedStory}
@@ -592,7 +660,8 @@ export default function App() {
                   followedTopics,
                   setFollowedTopics,
                   excludedTopics,
-                  setExcludedTopics
+                  setExcludedTopics,
+                  true
                 )
               }
               onToggleExcludeTopic={(topic) => {
@@ -601,7 +670,8 @@ export default function App() {
                   excludedTopics,
                   setExcludedTopics,
                   followedTopics,
-                  setFollowedTopics
+                  setFollowedTopics,
+                  false
                 );
                 if (selectedTopic === topic) setSelectedTopic('All');
               }}
@@ -612,9 +682,15 @@ export default function App() {
               pageSize={pageSize}
               setPageSize={handlePageSizeChange}
               sortOrder={sortOrder}
-              setSortOrder={setSortOrder}
+              setSortOrder={handleSortOrderChange}
               wireMode={wireMode}
-              setWireMode={setWireMode}
+              setWireMode={(w) => {
+                setWireMode(w);
+                setServerPage(1);
+              }}
+              serverPage={serverPage}
+              serverTotalCount={serverTotalCount}
+              onServerPageChange={setServerPage}
             />
           )
         ) : activeMode === 'profile' ? (
@@ -629,7 +705,8 @@ export default function App() {
                 followedTopics,
                 setFollowedTopics,
                 excludedTopics,
-                setExcludedTopics
+                setExcludedTopics,
+                true
               )
             }
             onToggleExcludeTopic={(topic) =>
@@ -638,22 +715,20 @@ export default function App() {
                 excludedTopics,
                 setExcludedTopics,
                 followedTopics,
-                setFollowedTopics
+                setFollowedTopics,
+                false
               )
             }
             pageSize={pageSize}
             onPageSizeChange={handlePageSizeChange}
             sortOrder={sortOrder}
-            onSortOrderChange={setSortOrder}
+            onSortOrderChange={handleSortOrderChange}
             theme={theme}
             onToggleTheme={toggleTheme}
             bookmarkedStories={bookmarkedStories}
             onSelectStory={(b) => navigate(`/articles/${b.id}`)}
             onToggleBookmark={handleToggleBookmark}
-            onOpenLogin={() => {
-              setLoginError('');
-              setShowLogin(true);
-            }}
+            onOpenLogin={() => setShowLogin(true)}
             onLogout={() => {
               api.authLogout().catch(() => {});
               setUser(null);
@@ -694,12 +769,14 @@ export default function App() {
                     is_active: newStatus === 'active',
                     is_blacklisted: newStatus === 'blacklisted',
                   })
-                  .catch(() => {});
+                  .catch(() => setAppError('Failed to update source status.'));
               }
             }}
             onTriggerFeedFetch={(feedId) => {
               handleTriggerFeedFetch(feedId);
-              if (apiConnected) api.fetchSource(feedId).catch(() => {});
+              if (apiConnected) {
+                api.fetchSource(feedId).catch(() => setAppError('Failed to trigger source fetch.'));
+              }
             }}
             onBulkSourceAction={(ids, action) => {
               if (action === 'fetch') {
@@ -711,234 +788,128 @@ export default function App() {
                   prev.map((f) => (ids.includes(f.id) ? { ...f, status: 'paused' } : f))
                 );
               }
-              if (apiConnected) api.bulkSourceAction(ids, action).catch(() => {});
+              if (apiConnected) {
+                api.bulkSourceAction(ids, action).catch(() => setAppError('Bulk source action failed.'));
+              }
             }}
-            onAddSource={(newFeed) => handleAddSource(newFeed).catch(() => {})}
+            onAddSource={(newFeed) =>
+              handleAddSource(newFeed).catch(() => setAppError('Failed to add source.'))
+            }
             onEditSource={(feedId, updated) => {
               handleEditSource(feedId, updated);
-              if (apiConnected) api.updateSource(feedId, updated).catch(() => {});
+              if (apiConnected) {
+                api.updateSource(feedId, updated).catch(() => setAppError('Failed to update source.'));
+              }
             }}
             onDeleteSource={(feedId) => {
               handleDeleteSource(feedId);
-              if (apiConnected) api.deleteSource(feedId).catch(() => {});
+              if (apiConnected) {
+                api.deleteSource(feedId).catch(() => setAppError('Failed to delete source.'));
+              }
             }}
             onUpdateClusterStatus={(clusterId, newStatus) => {
               handleUpdateClusterStatus(clusterId, newStatus);
-              if (apiConnected) api.clusterAction(clusterId, newStatus).catch(() => {});
+              if (apiConnected) {
+                api.clusterAction(clusterId, newStatus).catch(() => setAppError('Failed to update cluster status.'));
+              }
             }}
             onAddArticleToCluster={(clusterId, rawArticle) => {
               handleAddArticleToCluster(clusterId, rawArticle);
               if (apiConnected) {
-                api.clusterItemOp(clusterId, rawArticle.raw_article_id, 'add').catch(() => {});
+                api
+                  .clusterItemOp(clusterId, rawArticle.raw_article_id, 'add')
+                  .catch(() => setAppError('Failed to add article to cluster.'));
               }
             }}
             onRemoveArticleFromCluster={(clusterId, rawArticleId) => {
               handleRemoveArticleFromCluster(clusterId, rawArticleId);
               if (apiConnected) {
-                api.clusterItemOp(clusterId, rawArticleId, 'remove').catch(() => {});
+                api
+                  .clusterItemOp(clusterId, rawArticleId, 'remove')
+                  .catch(() => setAppError('Failed to remove article from cluster.'));
               }
+            }}
+            onSetClusterLeadImage={(clusterId, leadPayload) => {
+              setStories((prev) =>
+                prev.map((s) => (s.cluster_id === clusterId ? { ...s, lead_image: leadPayload } : s))
+              );
+            }}
+            onRefreshStories={() => {
+              if (!apiConnected) return;
+              api
+                .getArticles({ page_size: 50, sort: sortOrder })
+                .then((res) => {
+                  const list = Array.isArray(res) ? res : res?.results || [];
+                  setStories(list.map(mapArticle));
+                })
+                .catch(() => setAppError('Failed to refresh stories.'));
             }}
             onTopTopicsChange={setTopTopicsCount}
           />
         )}
       </Container>
 
-      <Modal show={showPrefs} onHide={() => setShowPrefs(false)} centered>
-        <Modal.Header closeButton>
-          <Modal.Title className="h5 fw-bold">Quick Preferences & Saved</Modal.Title>
-        </Modal.Header>
-        <Modal.Body>
-          <div className="mb-3">
-            <div className="fw-semibold small mb-2">Broad Categories (For You)</div>
-            <div className="d-flex flex-wrap gap-2">
-              {ALL_TOPICS.map((topic) => (
-                <Form.Check
-                  key={`follow-${topic}`}
-                  type="switch"
-                  id={`follow-${topic}`}
-                  label={topic}
-                  checked={followedTopics.includes(topic)}
-                  onChange={() =>
-                    toggleTopicList(
-                      topic,
-                      followedTopics,
-                      setFollowedTopics,
-                      excludedTopics,
-                      setExcludedTopics
-                    )
-                  }
-                />
-              ))}
-            </div>
-          </div>
+      <PreferencesModal
+        show={showPrefs}
+        onHide={() => setShowPrefs(false)}
+        followedTopics={followedTopics}
+        onToggleFollowTopic={(topic) =>
+          toggleTopicList(
+            topic,
+            followedTopics,
+            setFollowedTopics,
+            excludedTopics,
+            setExcludedTopics,
+            true
+          )
+        }
+        pageSize={pageSize}
+        onPageSizeChange={handlePageSizeChange}
+        sortOrder={sortOrder}
+        onSortOrderChange={handleSortOrderChange}
+        bookmarkedStories={bookmarkedStories}
+        onOpenProfile={() => {
+          setShowPrefs(false);
+          navigate('/profile');
+        }}
+        onOpenStory={(id) => {
+          navigate(`/articles/${id}`);
+          setShowPrefs(false);
+        }}
+        onSave={() => {
+          if (apiConnected && user?.authenticated) {
+            api
+              .savePreferences({
+                followed_topics: followedTopics,
+                excluded_topics: excludedTopics,
+                default_sort: sortOrder,
+                page_size: pageSize,
+                theme,
+              })
+              .catch(() => setAppError('Failed to save preferences.'));
+          }
+          setShowPrefs(false);
+        }}
+      />
 
-          <div className="mb-3 d-flex flex-wrap gap-3 align-items-center">
-            <Form.Group className="flex-grow-1">
-              <Form.Label className="small mb-1">Stories / Page</Form.Label>
-              <Form.Select
-                size="sm"
-                className="sumsaar-input"
-                value={pageSize}
-                onChange={(e) => handlePageSizeChange(Number(e.target.value))}
-              >
-                {[4, 8, 12, 24, 40].map((n) => (
-                  <option key={n} value={n}>
-                    {n} / page
-                  </option>
-                ))}
-              </Form.Select>
-            </Form.Group>
-            <Form.Group className="flex-grow-1">
-              <Form.Label className="small mb-1">Default Sort</Form.Label>
-              <Form.Select
-                size="sm"
-                className="sumsaar-input"
-                value={sortOrder}
-                onChange={(e) => setSortOrder(e.target.value)}
-              >
-                <option value="last_modified">Last Modified</option>
-                <option value="newest">Newest Added</option>
-                <option value="oldest">Oldest First</option>
-                <option value="sources">Most Sources</option>
-              </Form.Select>
-            </Form.Group>
-          </div>
-
-          <div className="mb-3">
-            <Button
-              size="sm"
-              variant="outline-primary"
-              onClick={() => {
-                setShowPrefs(false);
-                navigate('/profile');
-              }}
-            >
-              <i className="bi bi-person-gear me-1" />
-              Manage Followed Topics & Profile →
-            </Button>
-          </div>
-
-          <div>
-            <div className="fw-semibold small mb-2">
-              Bookmarked Stories ({bookmarkedStories.length})
-            </div>
-            {bookmarkedStories.length === 0 ? (
-              <div className="small sumsaar-muted">No bookmarked stories yet.</div>
-            ) : (
-              <ListGroup variant="flush">
-                {bookmarkedStories.map((b) => (
-                  <ListGroup.Item
-                    key={b.id}
-                    className="px-0 py-2 bg-transparent d-flex justify-content-between align-items-center gap-2"
-                    style={{ color: 'var(--text-color)', borderColor: 'var(--panel-border)' }}
-                  >
-                    <span
-                      className="small sumsaar-clickable"
-                      onClick={() => {
-                        navigate(`/articles/${b.id}`);
-                        setShowPrefs(false);
-                      }}
-                    >
-                      {b.headline}
-                    </span>
-                    <Badge bg="secondary">{b.status}</Badge>
-                  </ListGroup.Item>
-                ))}
-              </ListGroup>
-            )}
-          </div>
-        </Modal.Body>
-        <Modal.Footer>
-          <Button
-            variant="primary"
-            size="sm"
-            onClick={() => {
-              if (apiConnected && user?.authenticated) {
-                api
-                  .savePreferences({
-                    followed_topics: followedTopics,
-                    excluded_topics: excludedTopics,
-                  })
-                  .catch(() => {});
-              }
-              setShowPrefs(false);
-            }}
-          >
-            Done
-          </Button>
-        </Modal.Footer>
-      </Modal>
-
-      <Modal show={showLogin} onHide={() => setShowLogin(false)} centered>
-        <Modal.Header closeButton>
-          <Modal.Title className="h5 fw-bold">Sign In</Modal.Title>
-        </Modal.Header>
-        <Modal.Body>
-          {loginError && <div className="text-danger small mb-2">{loginError}</div>}
-          <Form className="d-flex flex-column gap-3">
-            <Form.Group>
-              <Form.Label className="small mb-1">Username</Form.Label>
-              <Form.Control
-                size="sm"
-                className="sumsaar-input"
-                value={loginCreds.username}
-                onChange={(e) => setLoginCreds((c) => ({ ...c, username: e.target.value }))}
-              />
-            </Form.Group>
-            <Form.Group>
-              <Form.Label className="small mb-1">Password</Form.Label>
-              <Form.Control
-                size="sm"
-                type="password"
-                className="sumsaar-input"
-                value={loginCreds.password}
-                onChange={(e) => setLoginCreds((c) => ({ ...c, password: e.target.value }))}
-              />
-            </Form.Group>
-          </Form>
-        </Modal.Body>
-        <Modal.Footer>
-          <Button variant="outline-secondary" size="sm" onClick={() => setShowLogin(false)}>
-            Cancel
-          </Button>
-          <Button
-            variant="primary"
-            size="sm"
-            onClick={async () => {
-              try {
-                const res = await api.authLogin(loginCreds.username, loginCreds.password);
-                setUser({ authenticated: true, ...res });
-                setShowLogin(false);
-                api
-                  .getArticles({ page_size: 50, sort: sortOrder })
-                  .then((artRes) => {
-                    const list = Array.isArray(artRes) ? artRes : artRes?.results || [];
-                    setStories(list.map(mapArticle));
-                  })
-                  .catch(() => {});
-                api
-                  .getPreferences()
-                  .then((prefs) => {
-                    if (prefs) {
-                      setFollowedTopics(prefs.followed_topics || []);
-                      setExcludedTopics(prefs.excluded_topics || []);
-                      if (prefs.page_size && VALID_PAGE_SIZES.includes(Number(prefs.page_size))) {
-                        const ps = Number(prefs.page_size);
-                        setPageSize(ps);
-                        writePageSizeCookie(ps);
-                      }
-                    }
-                  })
-                  .catch(() => {});
-              } catch {
-                setLoginError('Invalid username or password.');
-              }
-            }}
-          >
-            Sign In
-          </Button>
-        </Modal.Footer>
-      </Modal>
+      <LoginModal
+        show={showLogin}
+        onHide={() => setShowLogin(false)}
+        onLogin={async (username, password) => {
+          const res = await api.authLogin(username, password);
+          setUser({ authenticated: true, ...res });
+          setShowLogin(false);
+          api
+            .getArticles({ page_size: 50, sort: sortOrder })
+            .then((artRes) => {
+              const list = Array.isArray(artRes) ? artRes : artRes?.results || [];
+              setStories(list.map(mapArticle));
+              setServerTotalCount(Array.isArray(artRes) ? list.length : artRes?.count || list.length);
+            })
+            .catch(() => {});
+          api.getPreferences().then(applyUserPrefs).catch(() => {});
+        }}
+      />
     </div>
   );
 }

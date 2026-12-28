@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Badge, Button, Card, Col, Form, Modal, Row, Table } from 'react-bootstrap';
+import { formatDuration, formatFullTimestamp, formatRelativeTime } from '../../utils/formatters';
 import { ListFilterBar, ListPaginationBar } from '../ListToolbar';
 
 export default function OpsSourcesTab({
@@ -77,10 +78,18 @@ export default function OpsSourcesTab({
                   <Button
                     size="sm"
                     variant="outline-warning"
-                    onClick={() => {
-                      onBulkAction?.(selectedIds, 'pause');
-                      setSelectedIds([]);
-                    }}
+                    onClick={() =>
+                      setConfirmAction({
+                        title: 'Pause Selected Sources',
+                        message: `Pause ingestion for ${selectedIds.length} selected source(s)?`,
+                        variant: 'warning',
+                        confirmLabel: 'Pause Selected',
+                        onConfirm: () => {
+                          onBulkAction?.(selectedIds, 'pause');
+                          setSelectedIds([]);
+                        },
+                      })
+                    }
                   >
                     Pause Selected ({selectedIds.length})
                   </Button>
@@ -149,8 +158,11 @@ export default function OpsSourcesTab({
                     >
                       {feed.name}
                     </div>
-                    <div className="small sumsaar-muted">
-                      {feed.status} · {feed.last_fetch}
+                    <div
+                      className="small sumsaar-muted"
+                      title={formatFullTimestamp(feed.last_watermark_iso)}
+                    >
+                      {feed.status} · {feed.last_watermark_iso ? formatRelativeTime(feed.last_watermark_iso, 'Never') : feed.last_fetch}
                     </div>
                   </td>
                   <td>
@@ -189,8 +201,8 @@ export default function OpsSourcesTab({
                       </div>
                     )}
                   </td>
-                  <td className="small">
-                    {feed.avg_latency_ms ? `${feed.avg_latency_ms} ms` : '—'}
+                  <td className="small text-nowrap">
+                    {formatDuration(feed.avg_latency_ms)}
                   </td>
                   <td className="text-end">
                     <div className="d-inline-flex gap-1">
@@ -215,12 +227,19 @@ export default function OpsSourcesTab({
                       <Button
                         size="sm"
                         variant="outline-secondary"
-                        onClick={() =>
-                          onToggleFeedStatus(
-                            feed.id,
-                            feed.status === 'active' ? 'paused' : 'active'
-                          )
-                        }
+                        onClick={() => {
+                          if (feed.status === 'active') {
+                            setConfirmAction({
+                              title: 'Pause DataSource',
+                              message: `Pause ingestion for "${feed.name}"?`,
+                              variant: 'warning',
+                              confirmLabel: 'Pause',
+                              onConfirm: () => onToggleFeedStatus(feed.id, 'paused'),
+                            });
+                          } else {
+                            onToggleFeedStatus(feed.id, 'active');
+                          }
+                        }}
                       >
                         {feed.status === 'active' ? 'Pause' : 'Resume'}
                       </Button>

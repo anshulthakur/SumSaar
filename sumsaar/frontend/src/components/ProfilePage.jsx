@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Badge, Button, Card, Col, Form, InputGroup, ListGroup, Row } from 'react-bootstrap';
-import { ALL_TOPICS } from '../data/mockData';
+import { ALL_TOPICS } from '../constants/topics';
 
 export default function ProfilePage({
   user,

@@ -46,3 +46,7 @@ LONG_RUNNING_WINDOW_DAYS = int(os.getenv('LONG_RUNNING_WINDOW_DAYS', '180'))
 RAW_ARTICLE_RETENTION_DAYS = int(os.getenv('RAW_ARTICLE_RETENTION_DAYS', '7'))
 
 CRAWLER_URL = os.getenv('CRAWLER_URL', 'http://playwright:3000')
+PLAYWRIGHT_WS_ENDPOINT = os.getenv(
+    'PLAYWRIGHT_WS_ENDPOINT',
+    CRAWLER_URL.replace('https://', 'wss://').replace('http://', 'ws://').rstrip('/') + '?ws=1',
+)

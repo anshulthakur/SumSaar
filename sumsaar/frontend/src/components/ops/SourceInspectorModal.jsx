@@ -1,4 +1,5 @@
 import { Alert, Badge, Button, Col, Modal, Row, Tab, Table, Tabs } from 'react-bootstrap';
+import { formatFullTimestamp, formatRelativeTime } from '../../utils/formatters';
 import { ListFilterBar, ListPaginationBar } from '../ListToolbar';
 
 export default function SourceInspectorModal({
@@ -107,8 +108,8 @@ export default function SourceInspectorModal({
                           </Badge>
                         )}
                       </td>
-                      <td className="small sumsaar-muted">
-                        {new Date(art.fetched_at).toLocaleString()}
+                      <td className="small sumsaar-muted text-nowrap" title={formatFullTimestamp(art.fetched_at)}>
+                        {formatRelativeTime(art.fetched_at, '—')}
                       </td>
                       <td className="text-end">
                         <div className="d-inline-flex gap-1">
@@ -179,7 +180,9 @@ export default function SourceInspectorModal({
                 <tbody>
                   {feed.recent_events.map((ev, idx) => (
                     <tr key={idx}>
-                      <td className="small sumsaar-muted">{ev.ts}</td>
+                      <td className="small sumsaar-muted text-nowrap" title={ev.ts}>
+                        {formatRelativeTime(ev.ts, ev.ts)}
+                      </td>
                       <td className="small font-monospace">{ev.stage}</td>
                       <td>
                         <Badge

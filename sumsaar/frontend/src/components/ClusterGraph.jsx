@@ -150,7 +150,8 @@ export default function ClusterGraph({ stories, selectedClusterId, onSelectClust
                 graph.entityNodes
                   .find((e) => e.label === hoveredEntity)
                   ?.clusterIds.includes(c.id);
-              const fill = c.status === 'developing' ? '#f59e0b' : '#198754';
+              const fill = c.status === 'developing' ? 'var(--bs-warning, #f59e0b)' : 'var(--bs-success, #198754)';
+              const textFill = c.status === 'developing' ? '#111827' : 'var(--bs-white, #ffffff)';
               return (
                 <g
                   key={`c-${c.id}`}
@@ -171,7 +172,7 @@ export default function ClusterGraph({ stories, selectedClusterId, onSelectClust
                     textAnchor="middle"
                     fontSize="10"
                     fontWeight="700"
-                    fill="#ffffff"
+                    fill={textFill}
                   >
                     #{c.id}
                   </text>

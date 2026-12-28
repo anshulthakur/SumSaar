@@ -10,7 +10,6 @@ logger = logging.getLogger(__name__)
 
 ENTITY_LABELS = {
     'GPE',
-    'DATE',
     'EVENT',
     'LOC',
     'ORG',
@@ -68,6 +67,80 @@ def _jaccard(set_a: Set[str], set_b: Set[str]) -> float:
     return len(set_a & set_b) / len(union) if union else 0.0
 
 
+def verify_event_matches_batch(
+    incoming_text: str,
+    candidate_texts: List[str],
+    rerank_threshold: float = 0.0,
+    min_entity_jaccard: float = 0.15,
+) -> List[Tuple[bool, Dict]]:
+    """
+    Batched L3 verification gate: extracts incoming entities once, filters location
+    conflicts, and runs a single batched cross-encoder rerank over eligible candidates.
+    """
+    if not candidate_texts:
+        return []
+
+    ents_in = extract_entities(incoming_text)
+    all_in = {e for e, _ in ents_in}
+    locs_in = {e for e, lbl in ents_in if lbl in LOCATION_LABELS}
+
+    results: List[Tuple[bool, Dict] | None] = [None] * len(candidate_texts)
+    rerank_indices: List[int] = []
+    rerank_docs: List[str] = []
+    jaccards: Dict[int, float] = {}
+    shared_map: Dict[int, List[str]] = {}
+
+    for idx, cand_text in enumerate(candidate_texts):
+        ents_cand = extract_entities(cand_text)
+        all_cand = {e for e, _ in ents_cand}
+        entity_jaccard = _jaccard(all_in, all_cand)
+
+        locs_cand = {e for e, lbl in ents_cand if lbl in LOCATION_LABELS}
+        if locs_in and locs_cand and not (locs_in & locs_cand) and entity_jaccard < 0.20:
+            results[idx] = (
+                False,
+                {
+                    'reason': 'location_conflict',
+                    'locs_in': sorted(locs_in),
+                    'locs_cand': sorted(locs_cand),
+                    'entity_jaccard': round(entity_jaccard, 4),
+                },
+            )
+            continue
+
+        if (all_in and all_cand) and entity_jaccard < min_entity_jaccard:
+            results[idx] = (
+                False,
+                {
+                    'rerank_score': 0.0,
+                    'entity_jaccard': round(entity_jaccard, 4),
+                    'shared_entities': sorted(all_in & all_cand),
+                },
+            )
+            continue
+
+        rerank_indices.append(idx)
+        rerank_docs.append((cand_text or '')[:1000])
+        jaccards[idx] = entity_jaccard
+        shared_map[idx] = sorted(all_in & all_cand)
+
+    if rerank_docs:
+        reranker = get_reranker()
+        scores = list(reranker.rerank((incoming_text or '')[:1000], rerank_docs))
+        for idx, score in zip(rerank_indices, scores):
+            rerank_score = float(score)
+            results[idx] = (
+                rerank_score >= rerank_threshold,
+                {
+                    'rerank_score': round(rerank_score, 4),
+                    'entity_jaccard': round(jaccards[idx], 4),
+                    'shared_entities': shared_map[idx],
+                },
+            )
+
+    return [r if r is not None else (False, {}) for r in results]
+
+
 def verify_event_match(
     incoming_text: str,
     candidate_text: str,
@@ -78,33 +151,9 @@ def verify_event_match(
     L3 verification gate combining spaCy NER entity overlap and CPU cross-encoder.
     Rejects candidates when primary locations explicitly conflict or reranker rejects.
     """
-    ents_in = extract_entities(incoming_text)
-    ents_cand = extract_entities(candidate_text)
-
-    all_in = {e for e, _ in ents_in}
-    all_cand = {e for e, _ in ents_cand}
-    entity_jaccard = _jaccard(all_in, all_cand)
-
-    locs_in = {e for e, lbl in ents_in if lbl in LOCATION_LABELS}
-    locs_cand = {e for e, lbl in ents_cand if lbl in LOCATION_LABELS}
-    if locs_in and locs_cand and not (locs_in & locs_cand) and entity_jaccard < 0.20:
-        return False, {
-            'reason': 'location_conflict',
-            'locs_in': sorted(locs_in),
-            'locs_cand': sorted(locs_cand),
-            'entity_jaccard': round(entity_jaccard, 4),
-        }
-
-    reranker = get_reranker()
-    rerank_score = float(
-        next(reranker.rerank(incoming_text[:1000], [candidate_text[:1000]]))
-    )
-
-    passed = rerank_score >= rerank_threshold and (
-        not (all_in and all_cand) or entity_jaccard >= min_entity_jaccard
-    )
-    return passed, {
-        'rerank_score': round(rerank_score, 4),
-        'entity_jaccard': round(entity_jaccard, 4),
-        'shared_entities': sorted(all_in & all_cand),
-    }
+    return verify_event_matches_batch(
+        incoming_text,
+        [candidate_text],
+        rerank_threshold=rerank_threshold,
+        min_entity_jaccard=min_entity_jaccard,
+    )[0]

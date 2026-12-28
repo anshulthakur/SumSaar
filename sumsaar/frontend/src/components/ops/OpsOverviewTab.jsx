@@ -1,51 +1,39 @@
-import { Badge, Card, Col, ProgressBar, Row, Table } from 'react-bootstrap';
+import { Badge, Button, Card, Col, ProgressBar, Row, Table } from 'react-bootstrap';
 
-export default function OpsOverviewTab({ liveOverview, stats, beatConfigs = [], knobs = null }) {
+export default function OpsOverviewTab({ liveOverview, beatConfigs = [], knobs = null }) {
   const hw = liveOverview?.hardware_and_models;
   const llmProbe = hw?.llm;
-  const vramUsed = llmProbe ? llmProbe.vram_used_gb : stats.llm_backend.vram_used_gb;
+  const vramUsed = llmProbe ? llmProbe.vram_used_gb : 0;
   const ramUsed = llmProbe?.ram_used_gb;
   const gpuSplitPercent =
     llmProbe && llmProbe.compute_mode === 'gpu' && ramUsed > 0
       ? Math.min(100, Math.round((vramUsed / ramUsed) * 100))
-      : !llmProbe
-      ? Math.min(100, Math.round((vramUsed / stats.llm_backend.vram_total_gb) * 100))
       : null;
-  const queues = liveOverview?.queues || stats.queues;
-  const scheduleRows =
-    beatConfigs.length > 0
-      ? beatConfigs.map((b) => ({
-          task: b.task,
-          interval: b.cron,
-          queue: b.queue,
-          enabled: Boolean(b.enabled),
-        }))
-      : stats.beat_schedule.map((b) => ({
-          task: b.task,
-          interval: b.interval,
-          queue: '—',
-          enabled: true,
-        }));
+  const queues = liveOverview?.queues || [];
+  const scheduleRows = beatConfigs.map((b) => ({
+    task: b.task,
+    interval: b.cron,
+    queue: b.queue,
+    enabled: Boolean(b.enabled),
+  }));
 
-  const stageRows = liveOverview
-    ? ['fetch', 'extract', 'cluster', 'llm'].map((stageName) => {
-        const rows = (liveOverview.stage_breakdown_24h || []).filter(
-          (r) => r.stage === stageName
-        );
-        const ok = rows
-          .filter((r) => r.outcome === 'ok')
-          .reduce((acc, r) => acc + r.total, 0);
-        const errors = rows
-          .filter((r) => r.outcome !== 'ok')
-          .reduce((acc, r) => acc + r.total, 0);
-        return {
-          stage: stageName.toUpperCase(),
-          ok,
-          errors,
-          note: rows.length === 0 ? 'No events in last 24h' : 'Live from PipelineEvent',
-        };
-      })
-    : stats.stage_errors_24h;
+  const stageRows = ['fetch', 'extract', 'cluster', 'llm'].map((stageName) => {
+    const rows = (liveOverview?.stage_breakdown_24h || []).filter(
+      (r) => r.stage === stageName
+    );
+    const ok = rows
+      .filter((r) => r.outcome === 'ok')
+      .reduce((acc, r) => acc + r.total, 0);
+    const errors = rows
+      .filter((r) => r.outcome !== 'ok')
+      .reduce((acc, r) => acc + r.total, 0);
+    return {
+      stage: stageName.toUpperCase(),
+      ok,
+      errors,
+      note: rows.length === 0 ? 'No events in last 24h' : 'Live from PipelineEvent',
+    };
+  });
 
   return (
     <>
@@ -55,7 +43,7 @@ export default function OpsOverviewTab({ liveOverview, stats, beatConfigs = [], 
             <Card.Body>
               <div className="small sumsaar-muted">Raw Staged</div>
               <div className="h4 fw-bold mt-1 mb-0">
-                {liveOverview ? liveOverview.raw_articles : stats.raw_staged_24h}
+                {liveOverview?.raw_articles ?? 0}
               </div>
             </Card.Body>
           </Card>
@@ -65,9 +53,7 @@ export default function OpsOverviewTab({ liveOverview, stats, beatConfigs = [], 
             <Card.Body>
               <div className="small sumsaar-muted">Developing Clusters</div>
               <div className="h4 fw-bold mt-1 mb-0">
-                {liveOverview
-                  ? liveOverview.clusters_by_status?.developing || 0
-                  : stats.clusters_developing}
+                {liveOverview?.clusters_by_status?.developing ?? 0}
               </div>
             </Card.Body>
           </Card>
@@ -77,9 +63,7 @@ export default function OpsOverviewTab({ liveOverview, stats, beatConfigs = [], 
             <Card.Body>
               <div className="small sumsaar-muted">Settled Clusters</div>
               <div className="h4 fw-bold mt-1 mb-0">
-                {liveOverview
-                  ? liveOverview.clusters_by_status?.settled || 0
-                  : stats.clusters_settled}
+                {liveOverview?.clusters_by_status?.settled ?? 0}
               </div>
             </Card.Body>
           </Card>
@@ -89,7 +73,7 @@ export default function OpsOverviewTab({ liveOverview, stats, beatConfigs = [], 
             <Card.Body>
               <div className="small sumsaar-muted">Synthesized Articles</div>
               <div className="h4 fw-bold mt-1 mb-0">
-                {liveOverview ? liveOverview.synthesized_articles : stats.synthesized_24h}
+                {liveOverview?.synthesized_articles ?? 0}
               </div>
             </Card.Body>
           </Card>
@@ -100,7 +84,33 @@ export default function OpsOverviewTab({ liveOverview, stats, beatConfigs = [], 
         <Col xs={12} lg={6}>
           <Card className="sumsaar-surface rounded-3 h-100">
             <Card.Body>
-              <Card.Title className="h6 fw-bold mb-3">Celery Queues & Workers</Card.Title>
+              <div className="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+                <Card.Title className="h6 fw-bold mb-0">Celery Queues & Workers</Card.Title>
+                <div className="d-flex gap-2">
+                  <Button
+                    as="a"
+                    href={`http://${typeof window !== 'undefined' ? window.location.hostname : 'localhost'}:5555`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    size="sm"
+                    variant="outline-primary"
+                  >
+                    <i className="bi bi-flower1 me-1" />
+                    Flower
+                  </Button>
+                  <Button
+                    as="a"
+                    href={`http://${typeof window !== 'undefined' ? window.location.hostname : 'localhost'}:6006`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    size="sm"
+                    variant="outline-info"
+                  >
+                    <i className="bi bi-activity me-1" />
+                    Phoenix Traces
+                  </Button>
+                </div>
+              </div>
               <Table responsive hover size="sm" className="mb-3">
                 <thead>
                   <tr>
@@ -194,16 +204,6 @@ export default function OpsOverviewTab({ liveOverview, stats, beatConfigs = [], 
                   <div className="small sumsaar-muted">
                     Ollama online — no model currently loaded in memory.
                   </div>
-                ) : !llmProbe && gpuSplitPercent !== null ? (
-                  <>
-                    <div className="d-flex justify-content-between small mb-1">
-                      <span>VRAM Budget</span>
-                      <strong>
-                        {vramUsed} / {stats.llm_backend.vram_total_gb} GB
-                      </strong>
-                    </div>
-                    <ProgressBar now={gpuSplitPercent} label={`${gpuSplitPercent}%`} />
-                  </>
                 ) : (
                   <div className="small sumsaar-muted">
                     Non-GPU or remote OpenAI-compatible host — VRAM telemetry not exposed.
@@ -212,19 +212,19 @@ export default function OpsOverviewTab({ liveOverview, stats, beatConfigs = [], 
               </div>
               <div className="sumsaar-subpanel rounded-3 p-3 small">
                 <div className="mb-1">
-                  <strong>LLM Endpoint:</strong> {knobs?.openaiBaseUrl || stats.llm_backend.endpoint}
+                  <strong>LLM Endpoint:</strong> {knobs?.openaiBaseUrl || '—'}
                 </div>
                 <div className="mb-1">
-                  <strong>Model:</strong> {knobs?.summaryLlm || stats.llm_backend.model} (reasoning:{' '}
-                  {knobs?.reasoningLevel || stats.llm_backend.reasoning}, num_ctx:{' '}
-                  {knobs?.numCtx || stats.llm_backend.num_ctx})
+                  <strong>Model:</strong> {knobs?.summaryLlm || '—'} (reasoning:{' '}
+                  {knobs?.reasoningLevel || 'off'}, num_ctx:{' '}
+                  {knobs?.numCtx || 8192})
                 </div>
                 <div className="mb-1">
-                  <strong>Embeddings:</strong> {hw?.embedder || stats.llm_backend.embedder} (
+                  <strong>Embeddings:</strong> {hw?.embedder || '—'} (
                   {hw?.embedder_device || 'cpu'})
                 </div>
                 <div>
-                  <strong>L3 Gate:</strong> {hw?.reranker || stats.llm_backend.reranker}
+                  <strong>L3 Gate:</strong> {hw?.reranker || '—'}
                 </div>
               </div>
             </Card.Body>

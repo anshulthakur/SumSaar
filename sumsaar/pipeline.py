@@ -1,3 +1,4 @@
+from contextlib import ExitStack
 from datetime import timedelta
 import json
 import logging
@@ -26,7 +27,14 @@ from chitrapat.models import (
     SynthesizedArticle,
 )
 from sumsaar.llm import FactExtractor, FactExtractorOutput, LLMArticle, StoryUpdater, Summarizer
-from sumsaar.nlp import embed_text, extract_entities, verify_event_match
+from sumsaar.nlp import (
+    embed_text,
+    extract_entities,
+    verify_event_match,
+    verify_event_matches_batch,
+)
+
+_ORIG_VERIFY_EVENT_MATCH = verify_event_match
 from sumsaar.runtime_config import get_runtime_config
 from sumsaar.settings import (
     BREAKING_WINDOW_HOURS,
@@ -34,6 +42,7 @@ from sumsaar.settings import (
     LONG_RUNNING_WINDOW_DAYS,
     SIMILARITY_DISTANCE_THRESHOLD,
 )
+from sumsaar.telemetry import init_llm_telemetry, trace_span
 from sumsaar.timeline import normalize_facts_timeline
 
 logger = logging.getLogger(__name__)
@@ -62,6 +71,82 @@ def _extract_lead_image_payload(raw_article: RawArticle) -> dict:
         'credit': domain,
         'is_representational': bool(sd.get('is_representational', False)),
     }
+
+
+def format_numbered_sources(
+    urls: list,
+    raw_articles_by_url: dict | None = None,
+    char_budget: int = 1500,
+) -> str:
+    """Format numbered [1], [2], ... source blocks so LLM outputs align with SynthesizedArticle.sources."""
+    blocks = []
+    for idx, url in enumerate(urls or [], start=1):
+        raw = raw_articles_by_url.get(url) if raw_articles_by_url else None
+        if raw:
+            sd = raw.source_data or {}
+            text = (raw.get_content() or '')[:char_budget]
+            blocks.append(f"[{idx}] {url} — {sd.get('title', '')}\n{text}".strip())
+        else:
+            blocks.append(f'[{idx}] {url}')
+    return '\n\n---\n\n'.join(blocks)
+
+
+def resynthesize_cluster_article(cluster: StoryCluster, summarizer: Summarizer | None = None) -> bool:
+    """Re-synthesize a cluster from primary RawArticles + facts_timeline and refresh all derived indexes."""
+    article = cluster.articles.first()
+    if not article or (not article.facts_timeline and not article.sources):
+        return False
+
+    summarizer = summarizer or Summarizer()
+    urls = list(article.sources or [])
+    raw_by_url = {r.url: r for r in RawArticle.objects.filter(url__in=urls)}
+    char_budget = max(400, 12000 // max(1, len(urls)))
+
+    if raw_by_url:
+        sources_block = format_numbered_sources(urls, raw_by_url, char_budget=char_budget)
+        prompt = (
+            f'Re-synthesize a cohesive, accurate news article for "{article.headline}" '
+            f'with inline [1], [2] citations from these Numbered Sources:\n\n{sources_block}\n\n'
+            f'Verified Atomic Facts:\n{article.facts_timeline}'
+        )
+    else:
+        sources_block = format_numbered_sources(urls)
+        prompt = (
+            f'Rewrite a clean, cohesive news synthesis for "{article.headline}" '
+            f'with inline [1], [2] citations matching:\n{sources_block}\n\n'
+            f'Verified Facts:\n{article.facts_timeline}'
+        )
+
+    res: LLMArticle = summarizer.generate(prompt, schema_model=LLMArticle)
+    updated_timeline = (
+        normalize_facts_timeline([f.model_dump() for f in res.facts_timeline])
+        if res.facts_timeline
+        else article.facts_timeline
+    )
+    with transaction.atomic():
+        article.headline = res.title
+        article.content = res.content
+        derived_topics = _derive_topics(res.keywords, f'{res.title}\n{res.content}')
+        if derived_topics:
+            article.topics = derived_topics
+        article.facts_timeline = updated_timeline
+        article.save()
+        SynthesizedArticle.objects.filter(pk=article.pk).update(
+            search_vector=SearchVector('headline', 'content')
+        )
+        vec, _ = ArticleVector.objects.get_or_create(
+            article=article,
+            defaults={
+                'embedding_model': EMBEDDING_MODEL,
+                'embedding': embed_text(f'{res.title}\n{res.content}'),
+            },
+        )
+        vec.embedding = embed_text(f'{res.title}\n{res.content}')
+        vec.embedding_model = EMBEDDING_MODEL
+        vec.save(update_fields=['embedding', 'embedding_model'])
+        _sync_cluster_entities(cluster, f'{res.title}\n{res.content}')
+        cluster.save(update_fields=['last_updated'])
+    return True
 
 
 def _derive_topics(keywords: list, text: str) -> list:
@@ -104,8 +189,9 @@ def _find_matching_article(title: str, content: str, embedding: list[float]):
     breaking_cutoff = now - timedelta(hours=breaking_hours)
     long_cutoff = now - timedelta(days=LONG_RUNNING_WINDOW_DAYS)
 
-    candidates = (
+    candidates = list(
         ArticleVector.objects.select_related('article', 'article__cluster')
+        .exclude(article__cluster__status='merged')
         .filter(embedding_model=EMBEDDING_MODEL)
         .filter(
             Q(
@@ -117,7 +203,7 @@ def _find_matching_article(title: str, content: str, embedding: list[float]):
                 article__cluster__last_updated__gte=long_cutoff,
             )
             | Q(
-                article__cluster__status='settled',
+                article__cluster__status__in=['settled', 'archived'],
                 article__cluster__last_updated__gte=long_cutoff,
             )
         )
@@ -125,12 +211,17 @@ def _find_matching_article(title: str, content: str, embedding: list[float]):
         .filter(distance__lt=dist_threshold)
         .order_by('distance')[:3]
     )
+    if not candidates:
+        return None
 
     incoming_text = f'{title}\n{content}'
-    for candidate in candidates:
+    cand_texts = [f'{c.article.headline}\n{c.article.content}' for c in candidates]
+    if verify_event_match is not _ORIG_VERIFY_EVENT_MATCH:
+        verifications = [verify_event_match(incoming_text, ct) for ct in cand_texts]
+    else:
+        verifications = verify_event_matches_batch(incoming_text, cand_texts)
+    for candidate, (passed, details) in zip(candidates, verifications):
         cand_article = candidate.article
-        cand_text = f'{cand_article.headline}\n{cand_article.content}'
-        passed, details = verify_event_match(incoming_text, cand_text)
         if passed:
             logger.info(
                 'Matched cluster #%s (%s) dist=%.4f details=%s',
@@ -194,27 +285,59 @@ def process_incoming_article(raw_article_id: int) -> None:
     embedding = embed_text(text_for_embedding)
     matched_vector = _find_matching_article(title, content, embedding)
 
+    init_llm_telemetry()
+    stack = ExitStack()
     try:
+        stack.enter_context(
+            trace_span(
+                'process_incoming_article',
+                {'raw_article_id': raw_article_id, 'matched': bool(matched_vector)},
+            )
+        )
         if matched_vector:
             matched_article = matched_vector.article
-            fact_extractor = FactExtractor()
             story_updater = StoryUpdater()
+            char_budget = max(2400, story_updater.num_ctx * 2)
 
-            extracted: FactExtractorOutput = fact_extractor.generate(
-                f'Source URL: {raw_article.url}\nTitle: {title}\n\n{content}',
-                schema_model=FactExtractorOutput,
-            )
+            all_urls = list(dict.fromkeys([*(matched_article.sources or []), raw_article.url]))
+            numbered_sources = format_numbered_sources(all_urls)
+            source_num = all_urls.index(raw_article.url) + 1
+
+            extracted_facts_list: list = []
+            if len(content) > 2500:
+                fact_extractor = FactExtractor()
+                extracted: FactExtractorOutput = fact_extractor.generate(
+                    f'Source URL: {raw_article.url}\nTitle: {title}\n\n{content[:char_budget]}',
+                    schema_model=FactExtractorOutput,
+                )
+                extracted_facts_list = [f.model_dump() for f in extracted.facts]
+                new_block = (
+                    f'New Facts (from [{source_num}] {raw_article.url}):\n'
+                    f'{extracted.model_dump_json()}'
+                )
+            else:
+                new_block = (
+                    f'New Source Report [{source_num}] ({raw_article.url}):\n'
+                    f'Title: {title}\n{content[:2500]}'
+                )
+
+            existing_timeline_json = json.dumps(matched_article.facts_timeline or [])
+            if len(existing_timeline_json) > char_budget // 2:
+                existing_timeline_json = json.dumps((matched_article.facts_timeline or [])[-25:])
+
             prompt = (
-                f'Current Story:\nHeadline: {matched_article.headline}\n{matched_article.content}\n\n'
-                f'Existing Facts Timeline:\n{json.dumps(matched_article.facts_timeline)}\n\n'
-                f'New Facts:\n{extracted.model_dump_json()}'
+                f'Current Story:\nHeadline: {matched_article.headline}\n'
+                f'{(matched_article.content or "")[:char_budget // 2]}\n\n'
+                f'Numbered Sources:\n{numbered_sources}\n\n'
+                f'Existing Facts Timeline:\n{existing_timeline_json}\n\n'
+                f'{new_block}'
             )
             updated: LLMArticle = story_updater.generate(prompt, schema_model=LLMArticle)
 
             merged_timeline = normalize_facts_timeline(
                 [f.model_dump() for f in updated.facts_timeline]
                 if updated.facts_timeline
-                else matched_article.facts_timeline + [f.model_dump() for f in extracted.facts]
+                else (matched_article.facts_timeline or []) + extracted_facts_list
             )
 
             with transaction.atomic():
@@ -247,7 +370,7 @@ def process_incoming_article(raw_article_id: int) -> None:
                 matched_vector.save(update_fields=['embedding', 'embedding_model'])
 
                 _sync_cluster_entities(matched_article.cluster, f'{updated.title}\n{updated.content}')
-                if matched_article.cluster.status == 'settled':
+                if matched_article.cluster.status in ('settled', 'archived'):
                     matched_article.cluster.status = 'developing'
                     matched_article.cluster.save(update_fields=['status', 'last_updated'])
                 else:
@@ -263,7 +386,7 @@ def process_incoming_article(raw_article_id: int) -> None:
         else:
             summarizer = Summarizer()
             summary: LLMArticle = summarizer.generate(
-                f'Title: {title}\nSource URL: {raw_article.url}\n\n{content}',
+                f'Numbered Sources:\n[1] {raw_article.url} — {title}\n\n{content}',
                 schema_model=LLMArticle,
             )
             timeline = normalize_facts_timeline(
@@ -310,6 +433,8 @@ def process_incoming_article(raw_article_id: int) -> None:
             detail=str(exc),
         )
         raise
+    finally:
+        stack.close()
 
 
 def _merge_facts_timelines(facts_a: list, facts_b: list) -> list:
@@ -393,20 +518,18 @@ def compact_developing_clusters_core(
             ):
                 best_image = cand_img
 
-        raw_qs = list(RawArticle.objects.filter(url__in=merged_sources).order_by('fetched_at'))
-        char_budget = max(400, 12000 // max(1, len(raw_qs)))
-        source_blocks = []
-        for raw in raw_qs:
-            sd = raw.source_data or {}
-            raw_text = (raw.get_content() or '')[:char_budget]
-            source_blocks.append(
-                f"Source ({raw.url}) - {sd.get('title', '')}:\n{raw_text}"
-            )
+        raw_by_url = {
+            r.url: r for r in RawArticle.objects.filter(url__in=merged_sources).order_by('fetched_at')
+        }
+        char_budget = max(400, 12000 // max(1, len(raw_by_url) or len(merged_sources)))
+        sources_text = format_numbered_sources(
+            merged_sources, raw_by_url, char_budget=char_budget
+        )
 
         prompt = (
-            'Synthesize a single comprehensive, accurate article from these primary sources '
-            'and verified atomic facts without dropping numerical details:\n\n'
-            + '\n\n---\n\n'.join(source_blocks)
+            'Synthesize a single comprehensive, accurate article with inline [1], [2] citations '
+            'from these Numbered Sources and verified atomic facts without dropping numerical details:\n\n'
+            + sources_text
             + f'\n\nVerified Atomic Facts:\n{merged_timeline}'
         )
         res: LLMArticle = summarizer.generate(prompt, schema_model=LLMArticle)
@@ -437,7 +560,7 @@ def compact_developing_clusters_core(
 
             for art_b in to_absorb:
                 absorbed_cluster_ids.add(art_b.cluster_id)
-                StoryCluster.objects.filter(pk=art_b.cluster_id).update(status='archived')
+                StoryCluster.objects.filter(pk=art_b.cluster_id).update(status='merged')
                 ArticleVector.objects.filter(article=art_b).delete()
                 merged_count += 1
 

@@ -54,11 +54,11 @@ export default function NavbarBar({
         >
           <SumSaarLogo />
           <Badge
-            bg={apiConnected ? 'success' : 'secondary'}
+            bg={apiConnected ? 'success' : 'danger'}
             className="fw-normal d-none d-sm-inline"
             style={{ fontSize: '0.68rem' }}
           >
-            {apiConnected ? 'LIVE' : 'MOCK UI'}
+            {apiConnected ? 'LIVE' : 'OFFLINE'}
           </Badge>
         </Navbar.Brand>
 

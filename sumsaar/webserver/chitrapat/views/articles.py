@@ -1,7 +1,9 @@
+from django.contrib.postgres.search import SearchQuery
 from django.db.models import F, Func, IntegerField, Q
 from rest_framework import generics
+from rest_framework.response import Response
 
-from chitrapat.models import RawArticle, SynthesizedArticle
+from chitrapat.models import RawArticle, SynthesizedArticle, UserProfile
 from chitrapat.serializers import (
     RawArticleDetailSerializer,
     RawArticleListSerializer,
@@ -9,6 +11,7 @@ from chitrapat.serializers import (
     SynthesizedArticleListSerializer,
 )
 from chitrapat.serializers.articles import build_user_interaction_map
+from .operations import OpsPermission
 from .pagination import StandardResultsPagination, apply_date_and_sort
 
 
@@ -18,45 +21,76 @@ class SynthesizedArticleListView(generics.ListAPIView):
     serializer_class = SynthesizedArticleListSerializer
     pagination_class = StandardResultsPagination
 
-    def get_serializer_context(self):
-        ctx = super().get_serializer_context()
-        ids = list(self.get_queryset().values_list('id', flat=True)[:200])
-        ctx['interaction_map'] = build_user_interaction_map(ids, self.request.user)
-        return ctx
+    def list(self, request, *args, **kwargs):
+        qs = self.filter_queryset(self.get_queryset())
+        page = self.paginate_queryset(qs)
+        items = page if page is not None else list(qs)
+        ctx = self.get_serializer_context()
+        ctx['interaction_map'] = build_user_interaction_map(
+            [a.id for a in items], request.user
+        )
+        all_urls = {u for a in items for u in (a.sources or [])}
+        ctx['raw_articles_by_url'] = (
+            {r.url: r for r in RawArticle.objects.filter(url__in=all_urls)}
+            if all_urls
+            else {}
+        )
+        serializer = self.get_serializer(items, many=True, context=ctx)
+        if page is not None:
+            return self.get_paginated_response(serializer.data)
+        return Response(serializer.data)
 
     def get_queryset(self):
-        qs = SynthesizedArticle.objects.select_related('cluster').annotate(
-            sources_count=Func(
-                F('sources'),
-                function='jsonb_array_length',
-                output_field=IntegerField(),
+        qs = (
+            SynthesizedArticle.objects.select_related('cluster')
+            .prefetch_related('cluster__entities')
+            .exclude(cluster__status='merged')
+            .annotate(
+                sources_count=Func(
+                    F('sources'),
+                    function='jsonb_array_length',
+                    output_field=IntegerField(),
+                )
             )
         )
         q = (self.request.query_params.get('q') or '').strip()
         if q:
-            qs = qs.filter(headline__icontains=q)
+            qs = qs.filter(
+                Q(search_vector=SearchQuery(q, search_type='websearch'))
+                | Q(search_vector__isnull=True, headline__icontains=q)
+            )
         topic = (self.request.query_params.get('topic') or '').strip()
         if topic:
             qs = qs.filter(
-                Q(topics__icontains=topic) | Q(cluster__entities__entity__iexact=topic)
+                Q(topics__contains=[topic])
+                | Q(cluster__entities__entity__iexact=topic)
             ).distinct()
         topics_csv = (self.request.query_params.get('topics') or '').strip()
         followed_only = (self.request.query_params.get('followed_only') or '').strip()
         if topics_csv or followed_only:
             q_acc = Q()
+            has_clause = False
             for t in [x.strip() for x in topics_csv.split(',') if x.strip()]:
                 q_acc |= (
-                    Q(topics__icontains=t)
+                    Q(topics__contains=[t])
                     | Q(cluster__entities__entity__iexact=t)
                     | Q(headline__icontains=t)
                 )
+                has_clause = True
             if followed_only and getattr(self.request.user, 'is_authenticated', False):
                 q_acc |= Q(
                     userinteraction__user=self.request.user,
                     userinteraction__interaction_type='follow',
                 )
-            if q_acc:
-                qs = qs.filter(q_acc).distinct()
+                has_clause = True
+            if not has_clause:
+                return qs.none()
+            qs = qs.filter(q_acc).distinct()
+        elif getattr(self.request.user, 'is_authenticated', False) and not topic:
+            prof = UserProfile.objects.filter(user=self.request.user).first()
+            if prof and prof.excluded_topics:
+                for ex in prof.excluded_topics:
+                    qs = qs.exclude(topics__contains=[ex])
         wire_mode = (self.request.query_params.get('wire_mode') or '').strip().lower()
         if wire_mode == 'multi':
             qs = qs.filter(sources_count__gte=2)
@@ -87,6 +121,7 @@ class SynthesizedArticleDetailView(generics.RetrieveAPIView):
 class RawArticleListView(generics.ListAPIView):
     """List staged/archived RawArticle entries with pagination, date range, and sort."""
 
+    permission_classes = [OpsPermission]
     serializer_class = RawArticleListSerializer
     pagination_class = StandardResultsPagination
 

@@ -7,6 +7,7 @@ from django.shortcuts import get_object_or_404
 from pydantic import BaseModel, ConfigDict, ValidationError
 from rest_framework import permissions, status
 from rest_framework.response import Response
+from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
 from chitrapat.models import SynthesizedArticle, UserInteraction, UserProfile
@@ -38,6 +39,9 @@ def _serialize_preferences(profile: UserProfile) -> dict:
 
 class AuthLoginView(APIView):
     """Authenticate a user and start a session."""
+
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'login'
 
     def post(self, request):
         username = request.data.get('username', '')
@@ -98,10 +102,20 @@ class UserPreferencesView(APIView):
             profile, _ = UserProfile.objects.select_for_update().get_or_create(user=request.user)
             update_fields = []
             if 'followed_topics' in request.data:
-                profile.followed_topics = list(request.data['followed_topics'])
+                if not isinstance(request.data['followed_topics'], list):
+                    return Response(
+                        {'detail': 'followed_topics must be a list.'},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                profile.followed_topics = [str(t).strip() for t in request.data['followed_topics'] if str(t).strip()]
                 update_fields.append('followed_topics')
             if 'excluded_topics' in request.data:
-                profile.excluded_topics = list(request.data['excluded_topics'])
+                if not isinstance(request.data['excluded_topics'], list):
+                    return Response(
+                        {'detail': 'excluded_topics must be a list.'},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                profile.excluded_topics = [str(t).strip() for t in request.data['excluded_topics'] if str(t).strip()]
                 update_fields.append('excluded_topics')
 
             incoming_ui = dict(profile.ui_preferences or {})
@@ -142,6 +156,11 @@ class ArticleInteractionView(APIView):
     def post(self, request, pk):
         article = get_object_or_404(SynthesizedArticle, pk=pk)
         itype = request.data.get('interaction_type', 'like')
+        if itype not in ('like', 'bookmark', 'follow', 'click'):
+            return Response(
+                {'detail': 'Invalid interaction_type.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         if itype in ('like', 'bookmark', 'follow'):
             existing = UserInteraction.objects.filter(
                 user=request.user, article=article, interaction_type=itype

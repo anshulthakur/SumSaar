@@ -2,7 +2,9 @@ from datetime import datetime, timezone as dt_timezone
 import logging
 import os
 import time
+from types import SimpleNamespace
 from typing import Optional
+from urllib.parse import urlparse
 
 from bs4 import BeautifulSoup
 from celery import current_app
@@ -10,6 +12,7 @@ from dateutil import parser as date_parser
 import django
 from django.conf import settings
 import feedparser
+import requests
 import trafilatura
 
 if not settings.configured:
@@ -41,22 +44,61 @@ def parse_date_utc(pub_date_str: Optional[str]) -> Optional[datetime]:
 
 def _extract_entry_content(url: str, rss_html: str) -> tuple[str, str]:
     """Return (raw_html, clean_text) using trafilatura first, Playwright fallback."""
+    html, text, _ = _extract_entry_content_with_meta(url, rss_html)
+    return html, text
+
+
+def _extract_entry_content_with_meta(url: str, rss_html: str) -> tuple[str, str, bool]:
+    """Return (raw_html, clean_text, used_playwright) using trafilatura first, Playwright fallback."""
     rss_text = BeautifulSoup(rss_html, 'html.parser').get_text(' ', strip=True) if rss_html else ''
     if len(rss_text) >= 250:
-        return rss_html, rss_text
+        return rss_html, rss_text, False
 
     downloaded = trafilatura.fetch_url(url)
     if downloaded:
         extracted = trafilatura.extract(downloaded) or ''
         if len(extracted) >= 120:
-            return downloaded, extracted
+            return downloaded, extracted, False
 
     try:
         pw_html, pw_text = scrape_with_playwright(url)
-        return pw_html, pw_text
+        return pw_html, pw_text, True
     except Exception as exc:
         logger.warning('Playwright fallback failed for %s: %s', url, exc)
-        return '', rss_text
+        return '', rss_text, False
+
+
+def _fetch_reddit_json_entries(url: str) -> list:
+    """Parse Reddit JSON listing into feedparser-compatible entry objects."""
+    resp = requests.get(url, headers={'User-Agent': 'SumSaar/1.0'}, timeout=15)
+    resp.raise_for_status()
+    payload = resp.json()
+    children = payload.get('data', {}).get('children', [])
+    entries = []
+    for child in children:
+        post = child.get('data') or {}
+        permalink = post.get('permalink') or ''
+        link = post.get('url') or (f'https://www.reddit.com{permalink}' if permalink else '')
+        if not link:
+            continue
+        created_utc = post.get('created_utc')
+        pub_iso = (
+            datetime.fromtimestamp(float(created_utc), tz=dt_timezone.utc).isoformat()
+            if created_utc
+            else None
+        )
+        entries.append(
+            SimpleNamespace(
+                link=link,
+                title=post.get('title') or 'Untitled',
+                published=pub_iso,
+                updated=pub_iso,
+                summary=post.get('selftext') or '',
+                content=[],
+                get=lambda k, default=None: default,
+            )
+        )
+    return entries
 
 
 def ingest_source(source: DataSource, max_entries: int = 25) -> int:
@@ -77,7 +119,16 @@ def ingest_source(source: DataSource, max_entries: int = 25) -> int:
         return 0
 
     if source.source_type == 'web':
-        html, text = _extract_entry_content(source.url, '')
+        html, text, used_pw = _extract_entry_content_with_meta(source.url, '')
+        if used_pw:
+            PipelineEvent.objects.create(
+                feed_id=source.id,
+                source_type=source.source_type,
+                stage='extract',
+                outcome='ok',
+                error_code='playwright_fallback',
+                detail=f'Playwright fallback used for {source.url}',
+            )
         if not text:
             PipelineEvent.objects.create(
                 feed_id=source.id,
@@ -103,43 +154,103 @@ def ingest_source(source: DataSource, max_entries: int = 25) -> int:
                 },
             },
         )
+        ingested = 0
         if created:
             current_app.send_task('chitrapat.tasks.process_item_task', args=[ra.id], queue='llm')
-            return 1
-        return 0
-
-    feed_obj = feedparser.parse(source.url)
-    if getattr(feed_obj, 'bozo', False) and not feed_obj.entries:
+            ingested = 1
         PipelineEvent.objects.create(
             feed_id=source.id,
             source_type=source.source_type,
             stage='fetch',
-            outcome='error',
-            error_code='feed_parse_error',
+            outcome='ok',
             duration_ms=int((time.monotonic() - start) * 1000),
-            detail=str(getattr(feed_obj, 'bozo_exception', 'Feed parse failed')),
+            detail=f'Ingested {ingested} web item from {source.name}',
         )
-        return 0
+        return ingested
+
+    entries = None
+    if source.source_type == 'reddit' and source.url.rstrip('/').endswith('.json'):
+        try:
+            entries = _fetch_reddit_json_entries(source.url)
+        except Exception as exc:
+            PipelineEvent.objects.create(
+                feed_id=source.id,
+                source_type=source.source_type,
+                stage='fetch',
+                outcome='error',
+                error_code='feed_parse_error',
+                duration_ms=int((time.monotonic() - start) * 1000),
+                detail=str(exc),
+            )
+            return 0
+    else:
+        feed_obj = feedparser.parse(source.url)
+        if getattr(feed_obj, 'bozo', False) and not feed_obj.entries:
+            PipelineEvent.objects.create(
+                feed_id=source.id,
+                source_type=source.source_type,
+                stage='fetch',
+                outcome='error',
+                error_code='feed_parse_error',
+                duration_ms=int((time.monotonic() - start) * 1000),
+                detail=str(getattr(feed_obj, 'bozo_exception', 'Feed parse failed')),
+            )
+            return 0
+        entries = list(feed_obj.entries)
+
+    # Sort dated entries newest-first so oldest-first feeds don't starve recent items
+    epoch_min = datetime.min.replace(tzinfo=dt_timezone.utc)
+    dated_entries = []
+    for idx, entry in enumerate(entries):
+        pub_str = getattr(entry, 'published', None) or getattr(entry, 'updated', None)
+        pub_dt = parse_date_utc(pub_str)
+        dated_entries.append((pub_dt, idx, entry))
+    dated_entries.sort(key=lambda item: (item[0] or epoch_min, -item[1]), reverse=True)
+    candidate_entries = dated_entries[:max_entries]
+
+    candidate_links = [
+        getattr(entry, 'link', None)
+        for _, _, entry in candidate_entries
+        if getattr(entry, 'link', None)
+    ]
+    existing_urls = (
+        set(RawArticle.objects.filter(url__in=candidate_links).values_list('url', flat=True))
+        if candidate_links
+        else set()
+    )
 
     newest_dt = source.last_watermark
     ingested_count = 0
 
-    for entry in feed_obj.entries[:max_entries]:
+    for pub_dt, _, entry in candidate_entries:
         link = getattr(entry, 'link', None)
         title = getattr(entry, 'title', '') or 'Untitled'
         if not link:
             continue
+        if link in existing_urls:
+            continue
 
-        pub_str = getattr(entry, 'published', None) or getattr(entry, 'updated', None)
-        pub_dt = parse_date_utc(pub_str)
         if source.last_watermark and pub_dt and pub_dt <= source.last_watermark:
+            continue
+
+        domain = urlparse(link).netloc
+        if domain and not limiter.acquire(f'domain:{domain}', max(source.rate_limit_rpm, 30)):
             continue
 
         rss_html = next(
             (c.get('value', '') for c in entry.get('content', []) if 'html' in c.get('type', '')),
             getattr(entry, 'summary', '') or '',
         )
-        raw_html, clean_text = _extract_entry_content(link, rss_html)
+        raw_html, clean_text, used_pw = _extract_entry_content_with_meta(link, rss_html)
+        if used_pw:
+            PipelineEvent.objects.create(
+                feed_id=source.id,
+                source_type=source.source_type,
+                stage='extract',
+                outcome='ok',
+                error_code='playwright_fallback',
+                detail=f'Playwright fallback used for {link}',
+            )
         if not clean_text:
             PipelineEvent.objects.create(
                 feed_id=source.id,
@@ -150,6 +261,8 @@ def ingest_source(source: DataSource, max_entries: int = 25) -> int:
                 detail=f'Empty content for {link}',
             )
             continue
+
+        existing_urls.add(link)
 
         image_meta = extract_lead_image(raw_html, entry)
         ra, created = RawArticle.objects.get_or_create(

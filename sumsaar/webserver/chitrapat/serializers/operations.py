@@ -42,22 +42,33 @@ def build_source_telemetry_map(source_ids):
         if sid in telemetry and row['avg_ms'] is not None:
             telemetry[sid]['avg_latency_ms'] = int(row['avg_ms'])
 
-    for row in events_24h.values('feed_id', 'stage', 'outcome').annotate(total=Count('id')):
+    for row in events_24h.values('feed_id', 'stage', 'outcome', 'error_code').annotate(
+        total=Count('id')
+    ):
         sid = row['feed_id']
         if sid not in telemetry:
             continue
         sc = telemetry[sid]['stage_counts']
-        stage, outcome, total = row['stage'], row['outcome'], row['total']
+        stage, outcome, err_code, total = (
+            row['stage'],
+            row['outcome'],
+            row['error_code'],
+            row['total'],
+        )
         if stage == 'fetch' and outcome == 'ok':
-            sc['fetch_ok'] = total
+            sc['fetch_ok'] += total
         elif stage == 'fetch' and outcome == 'error':
-            sc['fetch_err'] = total
+            sc['fetch_err'] += total
+        elif stage == 'extract' and outcome == 'ok' and err_code == 'playwright_fallback':
+            sc['playwright_fallback'] += total
         elif stage == 'extract' and outcome == 'dropped':
-            sc['extract_drop'] = total
+            sc['extract_drop'] += total
+        elif stage == 'dedup' and outcome == 'dropped':
+            sc['dup_drop'] += total
         elif stage == 'llm' and outcome == 'ok':
-            sc['clustered'] = total
+            sc['clustered'] += total
         elif stage == 'llm' and outcome == 'error':
-            sc['llm_err'] = total
+            sc['llm_err'] += total
 
     for row in (
         events_24h.filter(outcome__in=['error', 'dropped'])

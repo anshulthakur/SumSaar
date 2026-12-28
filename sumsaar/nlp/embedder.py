@@ -21,7 +21,13 @@ def get_embedder() -> TextEmbedding:
 
 def embed_text(text: str) -> List[float]:
     """Generate a normalized dense embedding vector for the given text."""
+    return embed_texts([text])[0]
+
+
+def embed_texts(texts: List[str]) -> List[List[float]]:
+    """Generate normalized dense embedding vectors for a batch of texts."""
+    if not texts:
+        return []
     embedder = get_embedder()
-    truncated = (text or '')[:4000]
-    vector = next(embedder.embed([truncated]))
-    return vector.tolist()
+    truncated = [(t or '')[:4000] for t in texts]
+    return [vec.tolist() for vec in embedder.embed(truncated)]

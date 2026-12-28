@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Alert, Badge, Button, Modal, Tab, Tabs } from 'react-bootstrap';
 import { api } from '../api/client';
-import { MOCK_PIPELINE_STATS } from '../data/mockData';
 import CachedSourceModal from './CachedSourceModal';
 import OpsAnalyticsTab from './ops/OpsAnalyticsTab';
 import OpsConfigTab from './ops/OpsConfigTab';
@@ -27,6 +26,8 @@ export default function OpsConsole({
   onUpdateClusterStatus,
   onAddArticleToCluster,
   onRemoveArticleFromCluster,
+  onSetClusterLeadImage,
+  onRefreshStories,
   onTopTopicsChange,
 }) {
   const [selectedClusterId, setSelectedClusterId] = useState(stories[0]?.cluster_id || null);
@@ -57,16 +58,16 @@ export default function OpsConsole({
     searchWindowHours: 48,
     retentionDays: 7,
     topTopicsCount: 12,
-    openaiBaseUrl: MOCK_PIPELINE_STATS.llm_backend.endpoint,
-    summaryLlm: MOCK_PIPELINE_STATS.llm_backend.model,
+    openaiBaseUrl: 'http://192.168.111.150:11434/v1',
+    summaryLlm: 'qwen3.5:4b',
     reasoningLevel: 'off',
     numCtx: 8192,
   });
 
   const [roleEndpoints, setRoleEndpoints] = useState([
-    { role: 'FactExtractor', override: false, baseUrl: MOCK_PIPELINE_STATS.llm_backend.endpoint, model: 'qwen3.5:4b', reasoning: 'off' },
-    { role: 'Summarizer', override: false, baseUrl: MOCK_PIPELINE_STATS.llm_backend.endpoint, model: 'qwen3.5:4b', reasoning: 'low' },
-    { role: 'StoryUpdater', override: false, baseUrl: MOCK_PIPELINE_STATS.llm_backend.endpoint, model: 'qwen3.5:4b', reasoning: 'low' },
+    { role: 'FactExtractor', override: false, baseUrl: 'http://192.168.111.150:11434/v1', model: 'qwen3.5:4b', reasoning: 'off' },
+    { role: 'Summarizer', override: false, baseUrl: 'http://192.168.111.150:11434/v1', model: 'qwen3.5:4b', reasoning: 'low' },
+    { role: 'StoryUpdater', override: false, baseUrl: 'http://192.168.111.150:11434/v1', model: 'qwen3.5:4b', reasoning: 'low' },
   ]);
 
   const notify = (msg) => {
@@ -158,6 +159,7 @@ export default function OpsConsole({
         sort: eventsQuery.sort,
         date_from: eventsQuery.dateFrom,
         date_to: eventsQuery.dateTo,
+        stage: eventsQuery.stage && eventsQuery.stage !== 'all' ? eventsQuery.stage : '',
         q: eventsQuery.q,
       })
       .then((ev) => {
@@ -168,24 +170,26 @@ export default function OpsConsole({
       .catch(() => {});
   }, [apiConnected, eventsQuery]);
 
-  const loadSourceModalData = (feed, queryParams) => {
-    if (!apiConnected || !feed) return;
+  useEffect(() => {
+    if (!apiConnected || !inspectingFeed) return;
+    const ctrl = new AbortController();
     Promise.all([
-      api.getSourceEvents(feed.id, { page_size: 20 }),
-      api.getSourceArticles(feed.id, {
-        page: queryParams.page,
+      api.getSourceEvents(inspectingFeed.id, { page_size: 20 }),
+      api.getSourceArticles(inspectingFeed.id, {
+        page: srcQuery.page,
         page_size: 10,
-        sort: queryParams.sort,
-        date_from: queryParams.dateFrom,
-        date_to: queryParams.dateTo,
-        q: queryParams.q,
+        sort: srcQuery.sort,
+        date_from: srcQuery.dateFrom,
+        date_to: srcQuery.dateTo,
+        q: srcQuery.q,
       }),
     ])
       .then(([events, articles]) => {
+        if (ctrl.signal.aborted) return;
         const evList = Array.isArray(events) ? events : events?.results || [];
         const artList = Array.isArray(articles) ? articles : articles?.results || [];
         setInspectingFeed((prev) =>
-          prev && prev.id === feed.id
+          prev && prev.id === inspectingFeed.id
             ? {
                 ...prev,
                 recent_events: evList.map((ev) => ({
@@ -202,23 +206,20 @@ export default function OpsConsole({
           Array.isArray(articles) ? artList.length : articles?.count || artList.length
         );
       })
-      .catch(() => {});
-  };
-
-  useEffect(() => {
-    if (inspectingFeed) {
-      loadSourceModalData(inspectingFeed, srcQuery);
-    }
-  }, [srcQuery]);
+      .catch(() => {
+        if (!ctrl.signal.aborted) {
+          notify('Failed to load source inspector data');
+        }
+      });
+    return () => ctrl.abort();
+  }, [apiConnected, inspectingFeed?.id, srcQuery]);
 
   const openSourceInspector = (feed, defaultTab = 'items') => {
-    const initialQ = { page: 1, sort: 'newest', dateFrom: '', dateTo: '', q: '' };
     setInspectTab(defaultTab);
     setSourceArticles([]);
     setSourceArticlesTotal(0);
-    setSrcQuery(initialQ);
+    setSrcQuery({ page: 1, sort: 'newest', dateFrom: '', dateTo: '', q: '' });
     setInspectingFeed(feed);
-    loadSourceModalData(feed, initialQ);
   };
 
   return (
@@ -230,9 +231,9 @@ export default function OpsConsole({
             Staff-only pipeline telemetry, source management & cluster ground-truthing
           </div>
         </div>
-        <Badge bg={apiConnected ? 'success' : 'secondary'} className="px-3 py-2">
+        <Badge bg={apiConnected ? 'success' : 'danger'} className="px-3 py-2">
           <i className="bi bi-activity me-1" />
-          {apiConnected ? 'Live DRF API Connected' : 'Mock Data Mode'}
+          {apiConnected ? 'Live DRF API Connected' : 'API Disconnected'}
         </Badge>
       </div>
 
@@ -246,7 +247,6 @@ export default function OpsConsole({
         <Tab eventKey="overview" title="Pipeline Overview">
           <OpsOverviewTab
             liveOverview={liveOverview}
-            stats={MOCK_PIPELINE_STATS}
             beatConfigs={beatConfigs}
             knobs={knobs}
           />
@@ -285,6 +285,8 @@ export default function OpsConsole({
             onUpdateClusterStatus={onUpdateClusterStatus}
             onAddArticleToCluster={onAddArticleToCluster}
             onRemoveArticleFromCluster={onRemoveArticleFromCluster}
+            onSetClusterLeadImage={onSetClusterLeadImage}
+            onRefreshStories={onRefreshStories}
             onInspectSource={setCachedSource}
             setConfirmAction={setConfirmAction}
             notify={notify}
@@ -347,13 +349,13 @@ export default function OpsConsole({
         <Modal.Header closeButton>
           <Modal.Title className="h5 fw-bold">{confirmAction?.title}</Modal.Title>
         </Modal.Header>
-        <Modal.Body className="small">{confirmAction?.message}</Modal.Body>
+        <Modal.Body className="small">{confirmAction?.message || confirmAction?.body}</Modal.Body>
         <Modal.Footer>
           <Button variant="outline-secondary" size="sm" onClick={() => setConfirmAction(null)}>
             Cancel
           </Button>
           <Button
-            variant="danger"
+            variant={confirmAction?.variant || 'danger'}
             size="sm"
             onClick={() => {
               confirmAction?.onConfirm();

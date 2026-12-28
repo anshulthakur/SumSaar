@@ -1,3 +1,6 @@
+from datetime import date
+
+from rest_framework.exceptions import ValidationError
 from rest_framework.pagination import PageNumberPagination
 
 
@@ -20,8 +23,16 @@ def apply_date_and_sort(
     date_from = (request.query_params.get('date_from') or '').strip()
     date_to = (request.query_params.get('date_to') or '').strip()
     if date_from:
+        try:
+            date.fromisoformat(date_from)
+        except ValueError as exc:
+            raise ValidationError({'date_from': 'Invalid ISO date (YYYY-MM-DD).'}) from exc
         queryset = queryset.filter(**{f'{date_field}__date__gte': date_from})
     if date_to:
+        try:
+            date.fromisoformat(date_to)
+        except ValueError as exc:
+            raise ValidationError({'date_to': 'Invalid ISO date (YYYY-MM-DD).'}) from exc
         queryset = queryset.filter(**{f'{date_field}__date__lte': date_to})
 
     sort_key = (request.query_params.get('sort') or '').strip()

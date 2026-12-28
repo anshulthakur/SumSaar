@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Badge, Button, ButtonGroup, Card, Col, Form, Modal, Pagination, Row } from 'react-bootstrap';
+import { formatRelativeTime } from '../../utils/formatters';
 import ClusterGraph from '../ClusterGraph';
 
 export default function OpsWorkbenchTab({
@@ -12,26 +13,43 @@ export default function OpsWorkbenchTab({
   onUpdateClusterStatus,
   onAddArticleToCluster,
   onRemoveArticleFromCluster,
+  onSetClusterLeadImage,
+  onRefreshStories,
   onInspectSource,
   setConfirmAction,
   notify,
 }) {
   const [workbenchView, setWorkbenchView] = useState('graph');
   const [clusterSearch, setClusterSearch] = useState('');
+  const [clusterSort, setClusterSort] = useState('newest');
+  const [clusterStatusFilter, setClusterStatusFilter] = useState('all');
   const [clusterPage, setClusterPage] = useState(1);
   const [showAddToCluster, setShowAddToCluster] = useState(false);
+  const [showSplitMerge, setShowSplitMerge] = useState(false);
+  const [splitUrls, setSplitUrls] = useState([]);
+  const [mergeSourceId, setMergeSourceId] = useState('');
 
   const CLUSTERS_PER_PAGE = 6;
   const selectedStory = stories.find((s) => s.cluster_id === selectedClusterId) || stories[0];
 
   const q = clusterSearch.trim().toLowerCase();
-  const filteredClusters = stories.filter((s) => {
-    if (!q) return true;
-    return (
-      String(s.cluster_id).includes(q) ||
-      (s.headline || '').toLowerCase().includes(q)
-    );
-  });
+  const filteredClusters = stories
+    .filter((s) => {
+      if (clusterStatusFilter !== 'all' && s.status !== clusterStatusFilter) return false;
+      if (!q) return true;
+      return (
+        String(s.cluster_id).includes(q) ||
+        (s.headline || '').toLowerCase().includes(q)
+      );
+    })
+    .sort((a, b) => {
+      if (clusterSort === 'oldest') return (a.cluster_id || 0) - (b.cluster_id || 0);
+      if (clusterSort === 'sources') return (b.sources?.length || 0) - (a.sources?.length || 0);
+      if (clusterSort === 'updated') {
+        return new Date(b.updated_iso || 0).getTime() - new Date(a.updated_iso || 0).getTime();
+      }
+      return (b.cluster_id || 0) - (a.cluster_id || 0);
+    });
   const totalClusterPages = Math.max(1, Math.ceil(filteredClusters.length / CLUSTERS_PER_PAGE));
   const safeClusterPage = Math.min(clusterPage, totalClusterPages);
   const pagedClusters = filteredClusters.slice(
@@ -49,7 +67,8 @@ export default function OpsWorkbenchTab({
           onClick={() =>
             setConfirmAction({
               title: 'Compact Duplicate Clusters',
-              body: 'Scan developing clusters for semantic overlaps, re-synthesize from primary RawArticles, and archive absorbed duplicates?',
+              message:
+                'Scan developing clusters for semantic overlaps, re-synthesize from primary RawArticles, and mark absorbed duplicates as merged?',
               variant: 'primary',
               confirmLabel: 'Compact Clusters',
               onConfirm: () => {
@@ -110,6 +129,38 @@ export default function OpsWorkbenchTab({
                   setClusterPage(1);
                 }}
               />
+              <div className="d-flex gap-2 mb-2">
+                <Form.Select
+                  size="sm"
+                  className="sumsaar-input"
+                  aria-label="Sort clusters"
+                  value={clusterSort}
+                  onChange={(e) => {
+                    setClusterSort(e.target.value);
+                    setClusterPage(1);
+                  }}
+                >
+                  <option value="newest">Newest (#ID)</option>
+                  <option value="oldest">Oldest (#ID)</option>
+                  <option value="updated">Recently Updated</option>
+                  <option value="sources">Most Sources</option>
+                </Form.Select>
+                <Form.Select
+                  size="sm"
+                  className="sumsaar-input"
+                  aria-label="Filter cluster status"
+                  value={clusterStatusFilter}
+                  onChange={(e) => {
+                    setClusterStatusFilter(e.target.value);
+                    setClusterPage(1);
+                  }}
+                >
+                  <option value="all">All Status</option>
+                  <option value="developing">Developing</option>
+                  <option value="settled">Settled</option>
+                  <option value="archived">Archived</option>
+                </Form.Select>
+              </div>
               <div className="d-flex flex-column gap-2">
                 {pagedClusters.map((s) => (
                   <div
@@ -134,6 +185,10 @@ export default function OpsWorkbenchTab({
                       </Badge>
                     </div>
                     <div className="small fw-semibold">{s.headline}</div>
+                    <div className="small sumsaar-muted mt-1" style={{ fontSize: '0.72rem' }}>
+                      {s.sources?.length || 0} source{(s.sources?.length || 0) === 1 ? '' : 's'}
+                      {s.updated_iso ? ` · ${formatRelativeTime(s.updated_iso, '')}` : ''}
+                    </div>
                   </div>
                 ))}
               </div>
@@ -172,9 +227,21 @@ export default function OpsWorkbenchTab({
                       variant="outline-primary"
                       onClick={() => {
                         if (apiConnected) {
-                          api.clusterAction(selectedStory.cluster_id, 'resynthesize').catch(() => {});
+                          api
+                            .clusterAction(selectedStory.cluster_id, 'resynthesize')
+                            .then(() =>
+                              notify(
+                                `Dispatched re-synthesis for Cluster #${selectedStory.cluster_id}`
+                              )
+                            )
+                            .catch(() =>
+                              notify(
+                                `Failed to dispatch re-synthesis for Cluster #${selectedStory.cluster_id}`
+                              )
+                            );
+                        } else {
+                          notify(`Dispatched re-synthesis for Cluster #${selectedStory.cluster_id}`);
                         }
-                        notify(`Dispatched re-synthesis for Cluster #${selectedStory.cluster_id}`);
                       }}
                     >
                       Re-synthesize
@@ -182,19 +249,32 @@ export default function OpsWorkbenchTab({
                     <Button
                       size="sm"
                       variant="outline-warning"
-                      onClick={() =>
-                        notify(`Split preview opened for Cluster #${selectedStory.cluster_id}`)
-                      }
+                      onClick={() => {
+                        setSplitUrls([]);
+                        const firstOther = stories.find(
+                          (s) => s.cluster_id !== selectedStory.cluster_id
+                        );
+                        setMergeSourceId(firstOther ? String(firstOther.cluster_id) : '');
+                        setShowSplitMerge(true);
+                      }}
                     >
                       Split / Merge
                     </Button>
                     <Button
                       size="sm"
                       variant="outline-success"
-                      onClick={() => {
-                        onUpdateClusterStatus(selectedStory.cluster_id, 'settled');
-                        notify(`Marked Cluster #${selectedStory.cluster_id} as settled`);
-                      }}
+                      onClick={() =>
+                        setConfirmAction({
+                          title: 'Settle Story Cluster',
+                          message: `Mark Cluster #${selectedStory.cluster_id} ("${selectedStory.headline}") as settled?`,
+                          variant: 'warning',
+                          confirmLabel: 'Settle',
+                          onConfirm: () => {
+                            onUpdateClusterStatus(selectedStory.cluster_id, 'settled');
+                            notify(`Marked Cluster #${selectedStory.cluster_id} as settled`);
+                          },
+                        })
+                      }
                     >
                       Settle
                     </Button>
@@ -270,19 +350,32 @@ export default function OpsWorkbenchTab({
                               size="sm"
                               variant="outline-info"
                               onClick={() => {
+                                const leadPayload = {
+                                  url: src.image.url,
+                                  caption: src.image.caption,
+                                  credit: src.outlet,
+                                  is_representational: src.image.is_representational,
+                                };
                                 if (apiConnected) {
                                   api
-                                    .setClusterLeadImage(selectedStory.cluster_id, {
-                                      url: src.image.url,
-                                      caption: src.image.caption,
-                                      credit: src.outlet,
-                                      is_representational: src.image.is_representational,
+                                    .setClusterLeadImage(selectedStory.cluster_id, leadPayload)
+                                    .then(() => {
+                                      onSetClusterLeadImage?.(selectedStory.cluster_id, leadPayload);
+                                      notify(
+                                        `Set ${src.outlet} image as Cluster #${selectedStory.cluster_id} lead image`
+                                      );
                                     })
-                                    .catch(() => {});
+                                    .catch(() =>
+                                      notify(
+                                        `Failed to update lead image for Cluster #${selectedStory.cluster_id}`
+                                      )
+                                    );
+                                } else {
+                                  onSetClusterLeadImage?.(selectedStory.cluster_id, leadPayload);
+                                  notify(
+                                    `Set ${src.outlet} image as Cluster #${selectedStory.cluster_id} lead image`
+                                  );
                                 }
-                                notify(
-                                  `Set ${src.outlet} image as Cluster #${selectedStory.cluster_id} lead image`
-                                );
                               }}
                             >
                               Set Lead Img
@@ -383,6 +476,115 @@ export default function OpsWorkbenchTab({
         </Modal.Body>
         <Modal.Footer>
           <Button variant="outline-secondary" size="sm" onClick={() => setShowAddToCluster(false)}>
+            Close
+          </Button>
+        </Modal.Footer>
+      </Modal>
+
+      <Modal show={showSplitMerge} onHide={() => setShowSplitMerge(false)} size="lg" centered>
+        <Modal.Header closeButton>
+          <Modal.Title className="h5 fw-bold">
+            Split / Merge Cluster #{selectedStory?.cluster_id}
+          </Modal.Title>
+        </Modal.Header>
+        <Modal.Body>
+          {selectedStory && (
+            <div className="d-flex flex-column gap-4">
+              <div>
+                <h6 className="fw-bold mb-2">Split Selected Sources into a New Cluster</h6>
+                <div className="small sumsaar-muted mb-2">
+                  Select 1 to {Math.max(0, selectedStory.sources.length - 1)} source(s) to move out
+                  into a separate cluster.
+                </div>
+                <div className="d-flex flex-column gap-1 mb-2">
+                  {selectedStory.sources.map((src) => (
+                    <Form.Check
+                      key={src.url}
+                      type="checkbox"
+                      id={`split-${src.raw_article_id || src.url}`}
+                      label={`${src.outlet} — ${src.title}`}
+                      checked={splitUrls.includes(src.url)}
+                      onChange={() =>
+                        setSplitUrls((prev) =>
+                          prev.includes(src.url)
+                            ? prev.filter((u) => u !== src.url)
+                            : [...prev, src.url]
+                        )
+                      }
+                    />
+                  ))}
+                </div>
+                <Button
+                  size="sm"
+                  variant="warning"
+                  disabled={
+                    !apiConnected ||
+                    splitUrls.length === 0 ||
+                    splitUrls.length >= selectedStory.sources.length
+                  }
+                  onClick={() => {
+                    api
+                      .splitCluster(selectedStory.cluster_id, splitUrls)
+                      .then((res) => {
+                        notify(
+                          `Split ${splitUrls.length} source(s) into new Cluster #${res?.new_cluster_id}`
+                        );
+                        setShowSplitMerge(false);
+                        onRefreshStories?.();
+                      })
+                      .catch(() => notify('Failed to split cluster'));
+                  }}
+                >
+                  Split Selected ({splitUrls.length})
+                </Button>
+              </div>
+
+              <hr className="my-0" />
+
+              <div>
+                <h6 className="fw-bold mb-2">Merge Another Cluster Into #{selectedStory.cluster_id}</h6>
+                <div className="d-flex gap-2 align-items-center">
+                  <Form.Select
+                    size="sm"
+                    className="sumsaar-input"
+                    value={mergeSourceId}
+                    onChange={(e) => setMergeSourceId(e.target.value)}
+                  >
+                    {stories
+                      .filter((s) => s.cluster_id !== selectedStory.cluster_id)
+                      .map((s) => (
+                        <option key={s.cluster_id} value={s.cluster_id}>
+                          #{s.cluster_id} — {s.headline}
+                        </option>
+                      ))}
+                  </Form.Select>
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    disabled={!apiConnected || !mergeSourceId}
+                    onClick={() => {
+                      const srcId = Number(mergeSourceId);
+                      api
+                        .mergeCluster(selectedStory.cluster_id, srcId)
+                        .then(() => {
+                          notify(
+                            `Merged Cluster #${srcId} into Cluster #${selectedStory.cluster_id}`
+                          );
+                          setShowSplitMerge(false);
+                          onRefreshStories?.();
+                        })
+                        .catch(() => notify('Failed to merge clusters'));
+                    }}
+                  >
+                    Merge Into #{selectedStory.cluster_id}
+                  </Button>
+                </div>
+              </div>
+            </div>
+          )}
+        </Modal.Body>
+        <Modal.Footer>
+          <Button variant="outline-secondary" size="sm" onClick={() => setShowSplitMerge(false)}>
             Close
           </Button>
         </Modal.Footer>

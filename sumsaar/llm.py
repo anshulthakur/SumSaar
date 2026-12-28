@@ -1,5 +1,6 @@
 import logging
 import re
+import threading
 from typing import List, Type
 
 from openai import OpenAI
@@ -14,8 +15,23 @@ from sumsaar.settings import (
     OPENAI_BASE_URL,
     SUMMARY_LLM,
 )
+from sumsaar.telemetry import init_llm_telemetry
 
 logger = logging.getLogger(__name__)
+_client_lock = threading.Lock()
+_client_pool: dict[tuple[str, str], OpenAI] = {}
+
+
+def _get_pooled_client(base_url: str, api_key: str) -> OpenAI:
+    """Reuse OpenAI HTTP clients across LLM instances sharing the same endpoint/key."""
+    init_llm_telemetry()
+    key = (base_url, api_key)
+    with _client_lock:
+        client = _client_pool.get(key)
+        if client is None:
+            client = OpenAI(base_url=base_url, api_key=api_key, timeout=300)
+            _client_pool[key] = client
+        return client
 
 
 class FactItem(BaseModel):
@@ -59,11 +75,14 @@ class LLM:
         self.reasoning_level = str(
             reasoning_level or override.get('reasoning') or default_reasoning
         ).lower()
-        self.client = OpenAI(
-            base_url=resolved_url,
-            api_key=api_key or override.get('api_key') or OPENAI_API_KEY,
-            timeout=300,
+        resolved_key = api_key or override.get('api_key') or OPENAI_API_KEY
+        self.base_url = resolved_url
+        self._is_ollama = (
+            ':11434' in resolved_url
+            or 'ollama' in resolved_url.lower()
+            or str(resolved_key).lower() == 'ollama'
         )
+        self.client = _get_pooled_client(resolved_url, resolved_key)
         self.system_prompt = ''
 
     @staticmethod
@@ -101,8 +120,9 @@ class LLM:
             'temperature': 0.2,
             'top_p': 0.85,
             'seed': 0,
-            'extra_body': self._build_extra_body(),
         }
+        if self._is_ollama:
+            kwargs['extra_body'] = self._build_extra_body()
 
         if self.reasoning_level in ('low', 'medium'):
             kwargs['reasoning_effort'] = self.reasoning_level
@@ -118,7 +138,20 @@ class LLM:
             }
 
         response = self.client.chat.completions.create(**kwargs)
-        raw_content = self.clean_control_chars(response.choices[0].message.content)
+        choice = response.choices[0]
+        raw_content = choice.message.content
+        if raw_content is None:
+            refusal = getattr(choice.message, 'refusal', None)
+            logger.error(
+                'LLM %s returned None content (finish_reason=%s, refusal=%s)',
+                self.role_name,
+                choice.finish_reason,
+                refusal,
+            )
+            raise ValueError(
+                f'LLM {self.role_name} returned empty content (finish_reason={choice.finish_reason})'
+            )
+        raw_content = self.clean_control_chars(raw_content)
         if schema_model is not None:
             return schema_model.model_validate_json(raw_content)
         return raw_content
@@ -146,8 +179,9 @@ class StoryUpdater(LLM):
         super().__init__(**kwargs)
         self.system_prompt = (
             'You are a news editor maintaining a developing story. '
-            'Given Current Story, Existing Facts Timeline, and New Facts, '
+            'Given Current Story, Numbered Sources ([1], [2], ...), Existing Facts Timeline, and New Facts, '
             'produce an updated headline, comprehensive narrative, keywords, and chronologically ordered facts_timeline. '
+            'Cite claims inline in content using bracketed source numbers like [1] or [2] matching the Numbered Sources list. '
             'Always preserve accurate timestamps (YYYY-MM-DD or Month YYYY) on each timeline item. '
             'If a new fact contradicts or updates an older number/status, resolve the conflict '
             'chronologically, set conflict_resolved=true on the updated fact, and reflect the latest figure '
@@ -161,7 +195,8 @@ class Summarizer(LLM):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         self.system_prompt = (
-            'Write a clear, factual news synthesis based on the provided article. '
+            'Write a clear, factual news synthesis based on the provided Numbered Sources ([1], [2], ...). '
+            'Cite facts inline in content using bracketed source numbers like [1] or [2] matching the Numbered Sources list. '
             'Return strict JSON with title, content, keywords, and a chronologically ordered facts_timeline '
             'with populated timestamps (YYYY-MM-DD or Month YYYY) for each milestone.'
         )

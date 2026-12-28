@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Badge, Button, Modal, Spinner } from 'react-bootstrap';
 import { api } from '../api/client';
+import { formatFullTimestamp, formatRelativeTime } from '../utils/formatters';
 
 export default function CachedSourceModal({ source, show, onHide }) {
   const [loadedText, setLoadedText] = useState('');
@@ -57,8 +58,12 @@ export default function CachedSourceModal({ source, show, onHide }) {
                 {source.source_type || 'rss'}
               </Badge>
             </div>
-            <div className="small sumsaar-muted">
-              Published: {source.published_at || '—'} · Cached: {source.fetched_at || '—'}
+            <div
+              className="small sumsaar-muted"
+              title={`Published: ${formatFullTimestamp(source.published_at)} | Cached: ${formatFullTimestamp(source.fetched_at_iso || source.fetched_at)}`}
+            >
+              Published: {formatRelativeTime(source.published_at, '—')} · Cached:{' '}
+              {formatRelativeTime(source.fetched_at_iso || source.fetched_at, '—')}
             </div>
           </div>
           <Badge bg="secondary">L2 Cosine Sim: {source.l2_similarity ?? '—'}</Badge>

@@ -1,6 +1,7 @@
 from datetime import timedelta
 import json
 import os
+import time
 import urllib.request
 
 from celery import current_app as celery_app
@@ -11,6 +12,7 @@ from django.utils import timezone
 from django_celery_beat.models import CrontabSchedule, PeriodicTask
 import redis
 
+from sumsaar.nlp import embed_text, extract_entities
 from sumsaar.runtime_config import get_runtime_config
 from sumsaar.settings import EMBEDDING_MODEL, OPENAI_BASE_URL, RERANKER_MODEL, SUMMARY_LLM
 from rest_framework import generics, permissions, status
@@ -46,12 +48,7 @@ class OpsPermission(permissions.BasePermission):
     """Enforce staff-only access when OPS_REQUIRE_AUTH is enabled."""
 
     def has_permission(self, request, view):
-        require_auth = os.environ.get('OPS_REQUIRE_AUTH', 'False').lower() in (
-            '1',
-            'true',
-            'yes',
-        )
-        if not require_auth:
+        if not getattr(settings, 'OPS_REQUIRE_AUTH', True):
             return True
         return bool(request.user and request.user.is_staff)
 
@@ -107,6 +104,9 @@ def _probe_llm_hardware(base_url: str, model_name: str) -> dict:
     return result
 
 
+_OVERVIEW_PROBE_CACHE: dict = {'ts': 0.0, 'queues': None, 'llm_probe': None}
+
+
 class PipelineOverviewView(APIView):
     """Return high-level pipeline telemetry counts and 24h stage breakdown."""
 
@@ -123,39 +123,50 @@ class PipelineOverviewView(APIView):
             .values('stage', 'outcome')
             .annotate(total=Count('id'))
         )
-        queues = [
-            {'name': 'ingestion', 'concurrency': 4, 'active': 0, 'pending': 0, 'worker_status': 'offline'},
-            {'name': 'llm', 'concurrency': 1, 'active': 0, 'pending': 0, 'worker_status': 'offline'},
-        ]
-        try:
-            broker = getattr(settings, 'CELERY_BROKER_URL', '')
-            if broker:
-                client = redis.from_url(broker, socket_connect_timeout=0.5, socket_timeout=0.5)
-                for q in queues:
-                    q['pending'] = int(client.llen(q['name']) or 0)
-            insp = celery_app.control.inspect(timeout=0.3)
-            active_queues = insp.active_queues() or {}
-            for _worker_name, q_list in active_queues.items():
-                for q_info in q_list or []:
-                    q_name = q_info.get('name')
+        now_mono = time.monotonic()
+        if (
+            _OVERVIEW_PROBE_CACHE['queues'] is not None
+            and (now_mono - _OVERVIEW_PROBE_CACHE['ts']) < 10.0
+        ):
+            queues = _OVERVIEW_PROBE_CACHE['queues']
+            llm_probe = _OVERVIEW_PROBE_CACHE['llm_probe']
+        else:
+            queues = [
+                {'name': 'ingestion', 'concurrency': 4, 'active': 0, 'pending': 0, 'worker_status': 'offline'},
+                {'name': 'llm', 'concurrency': 1, 'active': 0, 'pending': 0, 'worker_status': 'offline'},
+            ]
+            try:
+                broker = getattr(settings, 'CELERY_BROKER_URL', '')
+                if broker:
+                    client = redis.from_url(broker, socket_connect_timeout=0.5, socket_timeout=0.5)
                     for q in queues:
-                        if q['name'] == q_name:
-                            q['worker_status'] = 'online'
-            active_map = insp.active() or {}
-            for _worker_name, tasks in active_map.items():
-                for t in tasks or []:
-                    rk = (t.get('delivery_info') or {}).get('routing_key')
-                    for q in queues:
-                        if rk == q['name']:
-                            q['active'] += 1
-                            q['worker_status'] = 'online'
-        except Exception:
-            pass
+                        q['pending'] = int(client.llen(q['name']) or 0)
+                insp = celery_app.control.inspect(timeout=0.3)
+                active_queues = insp.active_queues() or {}
+                for _worker_name, q_list in active_queues.items():
+                    for q_info in q_list or []:
+                        q_name = q_info.get('name')
+                        for q in queues:
+                            if q['name'] == q_name:
+                                q['worker_status'] = 'online'
+                active_map = insp.active() or {}
+                for _worker_name, tasks in active_map.items():
+                    for t in tasks or []:
+                        rk = (t.get('delivery_info') or {}).get('routing_key')
+                        for q in queues:
+                            if rk == q['name']:
+                                q['active'] += 1
+                                q['worker_status'] = 'online'
+            except Exception:
+                pass
 
-        llm_probe = _probe_llm_hardware(
-            get_runtime_config('OPENAI_BASE_URL', OPENAI_BASE_URL),
-            get_runtime_config('SUMMARY_LLM', SUMMARY_LLM),
-        )
+            llm_probe = _probe_llm_hardware(
+                get_runtime_config('OPENAI_BASE_URL', OPENAI_BASE_URL),
+                get_runtime_config('SUMMARY_LLM', SUMMARY_LLM),
+            )
+            _OVERVIEW_PROBE_CACHE['ts'] = now_mono
+            _OVERVIEW_PROBE_CACHE['queues'] = queues
+            _OVERVIEW_PROBE_CACHE['llm_probe'] = llm_probe
 
         return Response(
             {
@@ -182,13 +193,18 @@ class DataSourceListCreateView(generics.ListCreateAPIView):
     permission_classes = [OpsPermission]
     queryset = DataSource.objects.order_by('-created_at')
     serializer_class = DataSourceSerializer
+    pagination_class = StandardResultsPagination
 
-    def get_serializer_context(self):
-        ctx = super().get_serializer_context()
-        if self.request.method == 'GET':
-            ids = list(self.get_queryset().values_list('id', flat=True))
-            ctx['telemetry_map'] = build_source_telemetry_map(ids)
-        return ctx
+    def list(self, request, *args, **kwargs):
+        qs = self.filter_queryset(self.get_queryset())
+        page = self.paginate_queryset(qs)
+        items = page if page is not None else list(qs)
+        ctx = self.get_serializer_context()
+        ctx['telemetry_map'] = build_source_telemetry_map([s.id for s in items])
+        serializer = self.get_serializer(items, many=True, context=ctx)
+        if page is not None:
+            return self.get_paginated_response(serializer.data)
+        return Response(serializer.data)
 
 
 class DataSourceDetailView(generics.RetrieveUpdateDestroyAPIView):
@@ -219,8 +235,16 @@ class DataSourceBulkActionView(APIView):
     permission_classes = [OpsPermission]
 
     def post(self, request):
-        ids = request.data.get('ids') or []
+        raw_ids = request.data.get('ids') or []
         action = request.data.get('action')
+        if not isinstance(raw_ids, list) or not raw_ids:
+            return Response({'detail': 'ids must be a non-empty list.'}, status=400)
+        try:
+            ids = [int(i) for i in raw_ids]
+        except (TypeError, ValueError):
+            return Response({'detail': 'ids must contain valid integers.'}, status=400)
+        if action not in ('fetch', 'pause', 'resume'):
+            return Response({'detail': 'Invalid bulk action.'}, status=400)
         sources = DataSource.objects.filter(pk__in=ids, is_blacklisted=False)
         if action == 'fetch':
             count = 0
@@ -285,9 +309,23 @@ class PipelineEventListView(generics.ListAPIView):
 
     def get_queryset(self):
         qs = PipelineEvent.objects.all()
+        stage = (self.request.query_params.get('stage') or '').strip().lower()
+        if stage and stage != 'all':
+            qs = qs.filter(stage=stage)
         q = (self.request.query_params.get('q') or '').strip()
         if q:
-            qs = qs.filter(detail__icontains=q)
+            num_str = q.lstrip('#').strip()
+            query_filter = (
+                Q(detail__icontains=q)
+                | Q(stage__icontains=q)
+                | Q(outcome__icontains=q)
+                | Q(error_code__icontains=q)
+                | Q(source_type__icontains=q)
+            )
+            if num_str.isdigit():
+                num_val = int(num_str)
+                query_filter |= Q(id=num_val) | Q(feed_id=num_val)
+            qs = qs.filter(query_filter)
         return apply_date_and_sort(
             qs,
             self.request,
@@ -304,9 +342,11 @@ class ClusterActionView(APIView):
 
     def post(self, request, pk, action):
         cluster = get_object_or_404(StoryCluster, pk=pk)
-        if action in ('settled', 'archived', 'developing'):
+        if action in ('settled', 'archived', 'developing', 'merged'):
             cluster.status = action
             cluster.save(update_fields=['status', 'last_updated'])
+            if action == 'merged':
+                ArticleVector.objects.filter(article__cluster=cluster).delete()
             return Response({'id': cluster.id, 'status': cluster.status})
         if action == 'resynthesize':
             resynthesize_developing_clusters.delay(cluster_id=cluster.id)
@@ -337,6 +377,8 @@ class ClusterItemsView(APIView):
             sources.append(raw.url)
         elif op == 'remove' and raw.url in sources:
             sources.remove(raw.url)
+        elif op not in ('add', 'remove'):
+            return Response({'detail': 'operation must be add or remove.'}, status=400)
 
         article.sources = sources
         article.save(update_fields=['sources', 'updated_at'])
@@ -373,17 +415,28 @@ class ClusterSplitView(APIView):
         moved = [u for u in (article.sources or []) if u in split_urls]
         if not moved:
             return Response({'detail': 'No matching URLs to split.'}, status=400)
+        if not remaining:
+            return Response({'detail': 'Cannot split all sources out of a cluster.'}, status=400)
 
         article.sources = remaining
         article.save(update_fields=['sources', 'updated_at'])
         new_cluster = StoryCluster.objects.create(title=f'{cluster.title} (Split)')
-        SynthesizedArticle.objects.create(
+        new_art = SynthesizedArticle.objects.create(
             cluster=new_cluster,
             headline=f'{article.headline} (Split)',
             content=article.content,
             topics=article.topics,
             sources=moved,
         )
+        ArticleVector.objects.create(
+            article=new_art,
+            embedding_model=EMBEDDING_MODEL,
+            embedding=embed_text(f'{new_art.headline}\n{new_art.content}'),
+        )
+        for ent, etype in extract_entities(f'{new_art.headline}\n{new_art.content}'):
+            ClusterEntity.objects.get_or_create(
+                cluster=new_cluster, entity=ent[:255], entity_type=etype[:50]
+            )
         return Response({'new_cluster_id': new_cluster.id, 'moved_sources': moved})
 
 
@@ -395,6 +448,8 @@ class ClusterMergeView(APIView):
     def post(self, request, pk):
         target = get_object_or_404(StoryCluster, pk=pk)
         source_id = request.data.get('source_cluster_id')
+        if str(source_id) == str(pk):
+            return Response({'detail': 'Cannot merge a cluster into itself.'}, status=400)
         source_cluster = get_object_or_404(StoryCluster, pk=source_id)
         target_art = target.articles.first()
         source_art = source_cluster.articles.first()
@@ -404,8 +459,13 @@ class ClusterMergeView(APIView):
         merged_sources = list(dict.fromkeys([*(target_art.sources or []), *(source_art.sources or [])]))
         target_art.sources = merged_sources
         target_art.save(update_fields=['sources', 'updated_at'])
-        source_cluster.status = 'archived'
+        for ce in source_cluster.entities.all():
+            ClusterEntity.objects.get_or_create(
+                cluster=target, entity=ce.entity, entity_type=ce.entity_type
+            )
+        source_cluster.status = 'merged'
         source_cluster.save(update_fields=['status', 'last_updated'])
+        ArticleVector.objects.filter(article=source_art).delete()
         return Response({'cluster_id': target.id, 'merged_sources': merged_sources})
 
 
@@ -468,12 +528,26 @@ class RuntimeConfigView(APIView):
         return Response({'configs': configs, 'schedules': tasks})
 
     def post(self, request):
-        for item in request.data.get('configs', []):
+        configs_payload = request.data.get('configs', [])
+        schedules_payload = request.data.get('schedules', [])
+        if not isinstance(configs_payload, list) or not isinstance(schedules_payload, list):
+            return Response({'detail': 'configs and schedules must be lists.'}, status=400)
+        for item in configs_payload:
+            if not isinstance(item, dict) or not item.get('key') or 'value' not in item:
+                return Response({'detail': 'Each config item requires key and value.'}, status=400)
+        for sched in schedules_payload:
+            if not isinstance(sched, dict):
+                return Response({'detail': 'Each schedule must be an object.'}, status=400)
+            cron_str = (sched.get('cron') or '').strip()
+            if cron_str and len(cron_str.split()) != 5:
+                return Response({'detail': f'Invalid 5-field cron expression: {cron_str}'}, status=400)
+
+        for item in configs_payload:
             RuntimeConfig.objects.update_or_create(
-                key=item['key'],
+                key=str(item['key']),
                 defaults={'value': item['value']},
             )
-        for sched in request.data.get('schedules', []):
+        for sched in schedules_payload:
             task = PeriodicTask.objects.filter(id=sched.get('id')).first()
             if not task:
                 continue

@@ -1,18 +1,15 @@
 import { Badge, Button, ButtonGroup, Card, Table } from 'react-bootstrap';
-import { MOCK_KEYWORD_ANALYTICS } from '../../data/mockData';
 
 export default function OpsAnalyticsTab({
   liveKeywords,
   analyticsTimeframe,
   setAnalyticsTimeframe,
 }) {
-  const rows = liveKeywords
-    ? liveKeywords.map((row) => ({
-        keyword: `${row.entity_type}: ${row.entity}`,
-        count: row.count,
-        trend: 'live',
-      }))
-    : MOCK_KEYWORD_ANALYTICS[analyticsTimeframe] || [];
+  const rows = (liveKeywords || []).map((row) => ({
+    keyword: `${row.entity_type}: ${row.entity}`,
+    count: row.count,
+    trend: 'live',
+  }));
 
   return (
     <Card className="sumsaar-surface rounded-3">

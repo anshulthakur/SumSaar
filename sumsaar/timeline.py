@@ -32,7 +32,8 @@ def _sort_key(ts: str) -> tuple:
         return (1, datetime.max.replace(tzinfo=dt_timezone.utc))
     cleaned = re.sub(r'(\d{1,2})\s*[-–]\s*\d{1,2}', r'\1', ts)
     try:
-        dt = date_parser.parse(cleaned, fuzzy=True, default=datetime(2026, 1, 1))
+        current_year = datetime.now(dt_timezone.utc).year
+        dt = date_parser.parse(cleaned, fuzzy=True, default=datetime(current_year, 1, 1))
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=dt_timezone.utc)
         return (0, dt.astimezone(dt_timezone.utc))

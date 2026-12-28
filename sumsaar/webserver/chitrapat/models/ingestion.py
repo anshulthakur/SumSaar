@@ -40,7 +40,7 @@ class RawArticle(models.Model):
         max_length=20, choices=SOURCE_TYPE_CHOICES, default='rss'
     )
     source_data = models.JSONField(default=dict)
-    fetched_at = models.DateTimeField(auto_now_add=True)
+    fetched_at = models.DateTimeField(auto_now_add=True, db_index=True)
     is_archived = models.BooleanField(default=False, db_index=True)
     archive_uri = models.CharField(max_length=1000, blank=True, default='')
 

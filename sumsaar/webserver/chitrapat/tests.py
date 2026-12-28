@@ -108,6 +108,12 @@ class LLMClientTests(TestCase):
 class APIEndpointTests(TestCase):
     def setUp(self):
         self.client = APIClient()
+        self.staff_user = User.objects.create_user(
+            username='ops_admin', password='secret', is_staff=True
+        )
+        self.reader_user = User.objects.create_user(
+            username='reader_nonstaff', password='secret', is_staff=False
+        )
         self.cluster = StoryCluster.objects.create(
             title='Grid Battery Rollout',
             status='developing',
@@ -188,6 +194,10 @@ class APIEndpointTests(TestCase):
         self.assertEqual(len(res_rel.data['related_stories']), 1)
         self.assertEqual(res_rel.data['related_stories'][0]['id'], a2.id)
 
+        # Bad date_from -> 400; anonymous followed_only=1 without topics -> 0 results
+        self.assertEqual(self.client.get('/api/articles/?date_from=bad-date').status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(self.client.get('/api/articles/?followed_only=1').data['count'], 0)
+
         res_detail = self.client.get(f'/api/articles/{self.article.id}/')
         self.assertEqual(res_detail.status_code, status.HTTP_200_OK)
         self.assertEqual(res_detail.data['cluster_id'], self.cluster.id)
@@ -199,6 +209,11 @@ class APIEndpointTests(TestCase):
         self.assertEqual(res_raw.data['content'], 'Full article body')
 
     def test_pipeline_overview_and_fetch_trigger(self):
+        self.assertEqual(self.client.get('/api/pipeline/').status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(self.client.get('/api/raw-articles/').status_code, status.HTTP_403_FORBIDDEN)
+        self.client.force_authenticate(user=self.reader_user)
+        self.assertEqual(self.client.get('/api/pipeline/').status_code, status.HTTP_403_FORBIDDEN)
+        self.client.force_authenticate(user=self.staff_user)
         with patch(
             'chitrapat.views.operations._probe_llm_hardware',
             return_value={
@@ -235,6 +250,7 @@ class APIEndpointTests(TestCase):
             self.assertEqual(res.data['results'][0]['rrf_score'], 0.032787)
 
     def test_ops_sources_clusters_analytics_and_config_endpoints(self):
+        self.client.force_authenticate(user=self.staff_user)
         # Create and update DataSource
         res_create = self.client.post(
             '/api/sources/',
@@ -293,6 +309,7 @@ class APIEndpointTests(TestCase):
         )
 
     def test_bulk_source_actions_and_cluster_lead_image_split_merge(self):
+        self.client.force_authenticate(user=self.staff_user)
         ds1 = DataSource.objects.create(
             name='Feed A', url='https://a.example.com/rss', source_type='rss'
         )
@@ -328,7 +345,7 @@ class APIEndpointTests(TestCase):
             format='json',
         )
         self.assertEqual(res_merge.status_code, status.HTTP_200_OK)
-        self.assertEqual(StoryCluster.objects.get(pk=new_cid).status, 'archived')
+        self.assertEqual(StoryCluster.objects.get(pk=new_cid).status, 'merged')
 
     def test_auth_preferences_and_interactions(self):
         User.objects.create_user(username='reader1', password='secret123')
@@ -379,6 +396,20 @@ class APIEndpointTests(TestCase):
         self.assertEqual(item['likes_count'], 1)
         self.assertTrue(item['liked'])
         self.assertTrue(item['followed'])
+
+        # Validation errors return 400 instead of 500
+        self.assertEqual(
+            self.client.put('/api/preferences/', {'followed_topics': 'not-a-list'}, format='json').status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+        self.assertEqual(
+            self.client.post(
+                f'/api/articles/{self.article.id}/interact/',
+                {'interaction_type': 'invalid_type'},
+                format='json',
+            ).status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
 
 
 class PipelineAndSearchIntegrationTests(TestCase):
@@ -552,19 +583,29 @@ class PipelineAndSearchIntegrationTests(TestCase):
             content='Old body 2',
             facts_timeline=[{'entity': 'Rate', 'value': '6%'}],
         )
-        with patch(
-            'chitrapat.tasks.Summarizer.generate',
-            return_value=LLMArticle(title='Updated Title', content='Updated Body'),
+        with (
+            patch(
+                'sumsaar.pipeline.Summarizer.generate',
+                return_value=LLMArticle(title='Updated Title', content='Updated Body [1].'),
+            ),
+            patch('sumsaar.pipeline.embed_text', return_value=[0.03] * 384),
+            patch('sumsaar.pipeline.extract_entities', return_value=[('rate', 'ORG')]),
         ):
             self.assertEqual(resynthesize_developing_clusters(cluster_id=c1.id), 1)
         a1.refresh_from_db()
         a2.refresh_from_db()
         self.assertEqual(a1.headline, 'Updated Title')
+        self.assertIsNotNone(a1.search_vector)
+        self.assertTrue(ArticleVector.objects.filter(article=a1).exists())
         self.assertEqual(a2.headline, 'Initial C2')
 
-        with patch(
-            'chitrapat.tasks.Summarizer.generate',
-            return_value=LLMArticle(title='Sweep Title', content='Sweep Body'),
+        with (
+            patch(
+                'sumsaar.pipeline.Summarizer.generate',
+                return_value=LLMArticle(title='Sweep Title', content='Sweep Body [1].'),
+            ),
+            patch('sumsaar.pipeline.embed_text', return_value=[0.03] * 384),
+            patch('sumsaar.pipeline.extract_entities', return_value=[('rate', 'ORG')]),
         ):
             self.assertEqual(resynthesize_developing_clusters(), 2)
         a2.refresh_from_db()
@@ -624,13 +665,13 @@ class PipelineAndSearchIntegrationTests(TestCase):
         self.assertIn('Primary raw detail two.', captured_prompts[0])
         c1.refresh_from_db()
         c2.refresh_from_db()
-        archived = [c for c in (c1, c2) if c.status == 'archived']
+        merged_clusters = [c for c in (c1, c2) if c.status == 'merged']
         kept = [c for c in (c1, c2) if c.status == 'developing']
-        self.assertEqual(len(archived), 1)
+        self.assertEqual(len(merged_clusters), 1)
         self.assertEqual(len(kept), 1)
         kept_art = kept[0].articles.first()
         self.assertEqual(len(kept_art.sources), 2)
-        self.assertEqual(ArticleVector.objects.filter(article__cluster=archived[0]).count(), 0)
+        self.assertEqual(ArticleVector.objects.filter(article__cluster=merged_clusters[0]).count(), 0)
 
     def test_normalize_facts_timeline_sorts_chronologically_and_drops_meta_dates(self):
         raw_facts = [
@@ -700,6 +741,28 @@ class PipelineAndSearchIntegrationTests(TestCase):
         stale_breaking.refresh_from_db()
         self.assertEqual(stale_breaking.status, 'developing')
 
+        # Non-merged archived cluster also re-opens on new update, while merged never matches
+        stale_breaking.status = 'archived'
+        stale_breaking.save(update_fields=['status'])
+        raw2 = RawArticle.objects.create(
+            url='https://example.com/follow-up-2',
+            source_type='rss',
+            source_data={'title': 'Reopen Archived', 'content': 'Archived story updated.'},
+        )
+        with (
+            patch('sumsaar.pipeline.embed_text', return_value=vec),
+            patch('sumsaar.pipeline.verify_event_match', return_value=(True, {'rerank_score': 0.9})),
+            patch('sumsaar.pipeline.extract_entities', return_value=[('dhaka', 'GPE')]),
+            patch('sumsaar.pipeline.FactExtractor.generate', return_value=FactExtractorOutput(facts=[])),
+            patch(
+                'sumsaar.pipeline.StoryUpdater.generate',
+                return_value=LLMArticle(title='Reopened Archived Story', content='Updated content'),
+            ),
+        ):
+            process_incoming_article(raw2.id)
+        stale_breaking.refresh_from_db()
+        self.assertEqual(stale_breaking.status, 'developing')
+
     def test_management_commands_seed_datasources_and_reembed_vectors(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             with open(f'{tmpdir}/feeds.csv', 'w', encoding='utf-8') as fd:
@@ -728,3 +791,161 @@ class PipelineAndSearchIntegrationTests(TestCase):
         vec.refresh_from_db()
         self.assertAlmostEqual(vec.embedding[0], 0.09, places=4)
         self.assertIn('Re-embedded 1 vectors', out_re.getvalue())
+
+
+class ExpandedCoverageTests(TestCase):
+    """Section J coverage for auth/ops permissions, crawler, rate limiter, image ranking, and LLM."""
+
+    def setUp(self):
+        self.client = APIClient()
+        self.reader = User.objects.create_user(username='reader_j', password='pw')
+        self.staff = User.objects.create_user(username='staff_j', password='pw', is_staff=True)
+        self.cluster = StoryCluster.objects.create(title='Section J Story', status='developing')
+        self.article = SynthesizedArticle.objects.create(
+            cluster=self.cluster,
+            headline='Section J Headline',
+            content='Global markets rallied today [1].',
+            topics=['Finance'],
+            sources=['https://example.com/j1'],
+        )
+        SynthesizedArticle.objects.filter(pk=self.article.pk).update(
+            search_vector=SearchVector('headline', 'content')
+        )
+
+    def test_ops_require_auth_and_raw_article_permissions(self):
+        with self.settings(OPS_REQUIRE_AUTH=True):
+            for endpoint in ['/api/pipeline/', '/api/sources/', '/api/raw-articles/', '/api/config/']:
+                res_anon = self.client.get(endpoint)
+                self.assertIn(res_anon.status_code, (status.HTTP_401_UNAUTHORIZED, status.HTTP_403_FORBIDDEN))
+
+            self.client.force_authenticate(user=self.reader)
+            res_reader = self.client.get('/api/pipeline/')
+            self.assertEqual(res_reader.status_code, status.HTTP_403_FORBIDDEN)
+
+            self.client.force_authenticate(user=self.staff)
+            res_staff = self.client.get('/api/pipeline/')
+            self.assertEqual(res_staff.status_code, status.HTTP_200_OK)
+
+    def test_auth_me_login_logout_and_hybrid_search_flags(self):
+        res_me_anon = self.client.get('/api/auth/me/')
+        self.assertEqual(res_me_anon.status_code, status.HTTP_200_OK)
+        self.assertFalse(res_me_anon.data['authenticated'])
+
+        res_bad = self.client.post(
+            '/api/auth/login/', {'username': 'reader_j', 'password': 'wrong'}, format='json'
+        )
+        self.assertEqual(res_bad.status_code, status.HTTP_401_UNAUTHORIZED)
+
+        res_ok = self.client.post(
+            '/api/auth/login/', {'username': 'reader_j', 'password': 'pw'}, format='json'
+        )
+        self.assertEqual(res_ok.status_code, status.HTTP_200_OK)
+
+        self.client.post(
+            f'/api/articles/{self.article.id}/interact/', {'interaction_type': 'bookmark'}, format='json'
+        )
+        merged_cluster = StoryCluster.objects.create(title='Merged Out', status='merged')
+        merged_art = SynthesizedArticle.objects.create(
+            cluster=merged_cluster,
+            headline='Section J Merged Headline',
+            content='Global markets rallied today.',
+        )
+        SynthesizedArticle.objects.filter(pk=merged_art.pk).update(
+            search_vector=SearchVector('headline', 'content')
+        )
+
+        with patch('sumsaar.search.embed_text', return_value=[0.1] * 384):
+            res_search = self.client.get('/api/search/?q=markets')
+        self.assertEqual(res_search.status_code, status.HTTP_200_OK)
+        returned_ids = [r['id'] for r in res_search.data['results']]
+        self.assertIn(self.article.id, returned_ids)
+        self.assertNotIn(merged_art.id, returned_ids)
+        hit = next(r for r in res_search.data['results'] if r['id'] == self.article.id)
+        self.assertTrue(hit['bookmarked'])
+
+        res_logout = self.client.post('/api/auth/logout/')
+        self.assertEqual(res_logout.status_code, status.HTTP_200_OK)
+        self.assertFalse(self.client.get('/api/auth/me/').data['authenticated'])
+
+    def test_rate_limiter_crawler_and_llm_role_overrides(self):
+        from sumsaar.ingestion import rank_cluster_images
+        from sumsaar.ingestion.rate_limiter import RedisRateLimiter
+        from sumsaar.llm import LLM
+
+        limiter = RedisRateLimiter(redis_url='redis://localhost:6379/0')
+        with patch.object(limiter, '_script', return_value=1):
+            self.assertTrue(limiter.acquire('source:1', 5))
+        with patch.object(limiter, '_script', return_value=0):
+            self.assertFalse(limiter.acquire('source:1', 5))
+
+        with patch('sumsaar.ingestion.images.embed_text', return_value=[1.0, 0.0]):
+            ranked = rank_cluster_images('Headline', [
+                {'lead_image': 'https://a.com/rep.jpg', 'is_representational': True},
+                {'lead_image': 'https://a.com/event.jpg', 'is_representational': False},
+            ])
+        self.assertEqual(ranked['lead_image'], 'https://a.com/event.jpg')
+
+        with patch(
+            'sumsaar.llm.get_runtime_config',
+            side_effect=lambda k, d: (
+                {
+                    'Default': {
+                        'model': 'custom-model',
+                        'reasoning': 'off',
+                        'base_url': 'https://api.example.com/v1',
+                        'api_key': 'sk-test-key',
+                    }
+                }
+                if k == 'LLM_ROLE_OVERRIDES'
+                else d
+            ),
+        ):
+            llm = LLM()
+            self.assertEqual(llm.model, 'custom-model')
+            self.assertFalse(llm._is_ollama)
+
+        mock_choice = MagicMock()
+        mock_choice.finish_reason = 'length'
+        mock_choice.message.content = None
+        mock_choice.message.refusal = None
+        with patch.object(llm.client.chat.completions, 'create', return_value=MagicMock(choices=[mock_choice])):
+            with self.assertRaises(ValueError):
+                llm.generate('test prompt', schema_model=None)
+
+    def test_pipeline_events_search_by_id_stage_and_detail(self):
+        from chitrapat.models import PipelineEvent
+
+        self.client.force_authenticate(user=self.staff)
+        ev_llm = PipelineEvent.objects.create(
+            feed_id=12,
+            stage='llm',
+            outcome='ok',
+            duration_ms=7500,
+            detail='Summarizer created Cluster #1',
+        )
+        PipelineEvent.objects.create(
+            feed_id=99,
+            stage='fetch',
+            outcome='error',
+            error_code='timeout',
+            detail='Request timed out',
+        )
+
+        res_id = self.client.get(f'/api/events/?q=%23{ev_llm.id}')
+        self.assertEqual(res_id.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_id.data['count'], 1)
+        self.assertEqual(res_id.data['results'][0]['id'], ev_llm.id)
+
+        res_stage = self.client.get('/api/events/?stage=fetch&q=timeout')
+        self.assertEqual(res_stage.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_stage.data['count'], 1)
+        self.assertEqual(res_stage.data['results'][0]['stage'], 'fetch')
+
+    def test_telemetry_noop_when_otel_endpoint_unset(self):
+        from sumsaar.telemetry import init_llm_telemetry, trace_span
+
+        with patch.dict('os.environ', {'OTEL_EXPORTER_OTLP_ENDPOINT': ''}, clear=False):
+            self.assertFalse(init_llm_telemetry())
+            with trace_span('noop_span', {'k': 'v'}) as span:
+                self.assertIsNone(span)
+

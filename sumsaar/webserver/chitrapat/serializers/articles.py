@@ -97,10 +97,11 @@ class SynthesizedArticleListSerializer(serializers.ModelSerializer):
     def get_topics(self, obj):
         if obj.topics:
             return obj.topics
-        rows = list(
-            obj.cluster.entities.filter(entity_type__in=['GPE', 'ORG', 'EVENT', 'PERSON'])
-            .values_list('entity', 'entity_type')
-        )
+        rows = [
+            (ce.entity, ce.entity_type)
+            for ce in obj.cluster.entities.all()
+            if ce.entity_type in ('GPE', 'ORG', 'EVENT', 'PERSON')
+        ]
         title_text = f'{obj.cluster.title or ""} {obj.headline or ""}'.lower()
         cleaned = [
             (e.strip(), et)
@@ -129,7 +130,11 @@ class SynthesizedArticleListSerializer(serializers.ModelSerializer):
         urls = list(obj.sources or [])
         if not urls:
             return []
-        by_url = {r.url: r for r in RawArticle.objects.filter(url__in=urls)}
+        preloaded = self.context.get('raw_articles_by_url')
+        if preloaded is not None:
+            by_url = {u: preloaded[u] for u in urls if u in preloaded}
+        else:
+            by_url = {r.url: r for r in RawArticle.objects.filter(url__in=urls)}
         details = []
         for url in urls:
             raw = by_url.get(url)
@@ -242,7 +247,6 @@ class RawArticleDetailSerializer(serializers.ModelSerializer):
             'source_data',
             'content',
             'is_archived',
-            'archive_uri',
             'fetched_at',
         ]
 

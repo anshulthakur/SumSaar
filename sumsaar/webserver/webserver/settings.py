@@ -13,6 +13,8 @@ https://docs.djangoproject.com/en/6.0/ref/settings/
 from pathlib import Path
 import os
 
+from django.core.exceptions import ImproperlyConfigured
+
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
 
@@ -20,14 +22,21 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/6.0/howto/deployment/checklist/
 
-# SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = os.environ.get(
-    'DJANGO_SECRET_KEY',
-    'django-insecure-dev-only-change-in-production',
-)
-
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = os.environ.get('DJANGO_DEBUG', 'False').lower() in ('1', 'true', 'yes')
+
+# SECURITY WARNING: keep the secret key used in production secret!
+SECRET_KEY = os.environ.get('DJANGO_SECRET_KEY') or (
+    'django-insecure-dev-only-change-in-production' if DEBUG else None
+)
+if not SECRET_KEY:
+    raise ImproperlyConfigured('DJANGO_SECRET_KEY must be set when DJANGO_DEBUG is False.')
+
+OPS_REQUIRE_AUTH = os.environ.get('OPS_REQUIRE_AUTH', 'True').lower() in (
+    '1',
+    'true',
+    'yes',
+)
 
 ALLOWED_HOSTS = [
     h.strip()
@@ -93,12 +102,16 @@ WSGI_APPLICATION = 'webserver.wsgi.application'
 #     }
 # }
 
+_PG_PASSWORD = os.environ.get('POSTGRES_PASSWORD') or ('testing@123' if DEBUG else None)
+if not _PG_PASSWORD:
+    raise ImproperlyConfigured('POSTGRES_PASSWORD must be set when DJANGO_DEBUG is False.')
+
 DATABASES = {
     'default': {
         'ENGINE': 'django.db.backends.postgresql',
         'NAME': os.environ.get('POSTGRES_DB', 'sumsaar'),
         'USER': os.environ.get('POSTGRES_USER', 'nayak'),
-        'PASSWORD': os.environ.get('POSTGRES_PASSWORD', 'testing@123'),
+        'PASSWORD': _PG_PASSWORD,
         'HOST': os.environ.get('POSTGRES_HOST', 'postgres'),
         'PORT': os.environ.get('POSTGRES_PORT', '5432'),
     }
@@ -148,11 +161,13 @@ CELERY_ACCEPT_CONTENT = ['json']
 CELERY_TASK_SERIALIZER = 'json'
 CELERY_RESULT_SERIALIZER = 'json'
 CELERY_TASK_DEFAULT_QUEUE = 'ingestion'
+CELERY_TASK_SEND_SENT_EVENT = True
 CELERY_TASK_ROUTES = {
     'chitrapat.tasks.fetch_articles_task': {'queue': 'ingestion'},
     'chitrapat.tasks.archive_expired_raw_articles': {'queue': 'ingestion'},
     'chitrapat.tasks.process_item_task': {'queue': 'llm'},
     'chitrapat.tasks.resynthesize_developing_clusters': {'queue': 'llm'},
+    'chitrapat.tasks.compact_developing_clusters': {'queue': 'llm'},
 }
 
 CORS_ALLOW_CREDENTIALS = True
@@ -180,4 +195,13 @@ REST_FRAMEWORK = {
         'chitrapat.middleware.LanSessionAuthentication',
         'rest_framework.authentication.BasicAuthentication',
     ],
+    'DEFAULT_THROTTLE_CLASSES': [
+        'rest_framework.throttling.AnonRateThrottle',
+        'rest_framework.throttling.UserRateThrottle',
+    ],
+    'DEFAULT_THROTTLE_RATES': {
+        'anon': '120/min',
+        'user': '600/min',
+        'login': '10/min',
+    },
 }

@@ -22,3 +22,9 @@ class UserInteraction(models.Model):
     article = models.ForeignKey(SynthesizedArticle, on_delete=models.CASCADE)
     interaction_type = models.CharField(max_length=50)
     timestamp = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=['article', 'interaction_type']),
+            models.Index(fields=['user', 'article', 'interaction_type']),
+        ]
