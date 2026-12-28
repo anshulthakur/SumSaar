@@ -18,6 +18,7 @@ urlpatterns = [
     path('api/fetch-articles/', views.FetchArticlesView.as_view(), name='fetch_articles'),
     path('api/pipeline/', views.PipelineOverviewView.as_view(), name='pipeline_overview'),
     path('api/sources/', views.DataSourceListCreateView.as_view(), name='source_list'),
+    path('api/sources/discover/', views.DataSourceDiscoverView.as_view(), name='source_discover'),
     path('api/sources/bulk/', views.DataSourceBulkActionView.as_view(), name='source_bulk'),
     path('api/sources/<int:pk>/', views.DataSourceDetailView.as_view(), name='source_detail'),
     path('api/sources/<int:pk>/fetch/', views.DataSourceFetchView.as_view(), name='source_fetch'),

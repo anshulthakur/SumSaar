@@ -207,7 +207,12 @@ export default function OpsConfigTab({
                     {roleEndpoints.map((r) => (
                       <div key={r.role} className="sumsaar-subpanel rounded-2 p-2">
                         <div className="d-flex justify-content-between align-items-center">
-                          <span className="small fw-semibold font-monospace">{r.role}</span>
+                          <div>
+                            <span className="small fw-semibold font-monospace">{r.role}</span>
+                            {r.label && (
+                              <span className="small sumsaar-muted ms-2">{r.label}</span>
+                            )}
+                          </div>
                           <Form.Check
                             type="switch"
                             id={`role-override-${r.role}`}
@@ -273,6 +278,40 @@ export default function OpsConfigTab({
                                 <option value="medium">Medium</option>
                               </Form.Select>
                             </Col>
+                            <Col xs={7}>
+                              <Form.Control
+                                size="sm"
+                                type="password"
+                                className="sumsaar-input font-monospace"
+                                placeholder="API key (optional)"
+                                value={r.apiKey || ''}
+                                onChange={(e) =>
+                                  setRoleEndpoints((prev) =>
+                                    prev.map((item) =>
+                                      item.role === r.role ? { ...item, apiKey: e.target.value } : item
+                                    )
+                                  )
+                                }
+                              />
+                            </Col>
+                            <Col xs={5}>
+                              <Form.Control
+                                size="sm"
+                                type="number"
+                                className="sumsaar-input font-monospace"
+                                placeholder="Max tokens"
+                                value={r.maxTokens || ''}
+                                onChange={(e) =>
+                                  setRoleEndpoints((prev) =>
+                                    prev.map((item) =>
+                                      item.role === r.role
+                                        ? { ...item, maxTokens: e.target.value }
+                                        : item
+                                    )
+                                  )
+                                }
+                              />
+                            </Col>
                           </Row>
                         )}
                       </div>
@@ -289,11 +328,14 @@ export default function OpsConfigTab({
                         const overridesObj = {};
                         roleEndpoints.forEach((r) => {
                           if (r.override) {
-                            overridesObj[r.role] = {
+                            const entry = {
                               base_url: r.baseUrl,
                               model: r.model,
                               reasoning: r.reasoning,
                             };
+                            if (r.apiKey) entry.api_key = r.apiKey;
+                            if (r.maxTokens) entry.max_tokens = Number(r.maxTokens);
+                            overridesObj[r.role] = entry;
                           }
                         });
                         api
@@ -311,10 +353,15 @@ export default function OpsConfigTab({
                             ],
                             schedules: beatConfigs,
                           })
-                          .catch(() => {});
+                          .then(() => {
+                            onTopTopicsChange?.(knobs.topTopicsCount ?? 12);
+                            notify('Saved Celery Beat schedules and pipeline knobs');
+                          })
+                          .catch(() => notify('Failed to save configuration'));
+                      } else {
+                        onTopTopicsChange?.(knobs.topTopicsCount ?? 12);
+                        notify('Saved Celery Beat schedules and pipeline knobs');
                       }
-                      onTopTopicsChange?.(knobs.topTopicsCount ?? 12);
-                      notify('Saved Celery Beat schedules and pipeline knobs');
                     }}
                   >
                     Save Configuration

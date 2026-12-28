@@ -1086,3 +1086,85 @@ class ExpandedCoverageTests(TestCase):
         self.assertIn('[2026-12-26] [2] Arrival: Delegation arrived in Dhaka. (updated)', dated_block)
         self.assertIn('[1] Treaty: Extradition treaty excludes political offenses.', context_block)
 
+    def test_source_discover_endpoint_feeds_web_only_and_ssrf_guard(self):
+        self.client.force_authenticate(user=self.staff)
+        res_ssrf = self.client.post(
+            '/api/sources/discover/', {'url': 'http://127.0.0.1:8000/secret'}, format='json'
+        )
+        self.assertEqual(res_ssrf.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_ssrf.data['status'], 'unreachable')
+
+        html_with_feed = (
+            '<html><head><title>Example News</title>'
+            '<link rel="alternate" type="application/rss+xml" title="Top Stories" href="/feed.xml">'
+            '</head><body><p>' + ('Hello world ' * 60) + '</p></body></html>'
+        ).encode()
+        rss_xml = (
+            b'<rss version="2.0"><channel><title>Example Top</title>'
+            b'<item><title>One</title><link>https://example.com/1</link><description>Short</description></item>'
+            b'</channel></rss>'
+        )
+
+        with (
+            patch('chitrapat.discovery._validate_public_url', side_effect=lambda u: u),
+            patch(
+                'chitrapat.discovery._fetch_limited',
+                side_effect=[
+                    (200, 'text/html', html_with_feed),
+                    (200, 'application/rss+xml', rss_xml),
+                ],
+            ),
+        ):
+            res_feed = self.client.post(
+                '/api/sources/discover/', {'url': 'https://example.com'}, format='json'
+            )
+        self.assertEqual(res_feed.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_feed.data['status'], 'feeds_found')
+        self.assertEqual(res_feed.data['discovered_feeds'][0]['url'], 'https://example.com/feed.xml')
+        self.assertEqual(res_feed.data['discovered_feeds'][0]['suggested_content_mode'], 'blurb')
+
+        spa_html = b'<html><head><title>SPA</title></head><body><div id="root"></div>Please enable JavaScript.</body></html>'
+        with (
+            patch('chitrapat.discovery._validate_public_url', side_effect=lambda u: u),
+            patch(
+                'chitrapat.discovery._fetch_limited',
+                side_effect=[(200, 'text/html', spa_html), Exception('404'), Exception('404'), Exception('404')],
+            ),
+        ):
+            res_web = self.client.post(
+                '/api/sources/discover/', {'url': 'https://spa.example.com'}, format='json'
+            )
+        self.assertEqual(res_web.data['status'], 'web_only')
+        self.assertEqual(res_web.data['recommended_render_mode'], 'js')
+
+    def test_timeline_reconciler_role_override_and_cache_invalidation(self):
+        from sumsaar.llm import TimelineReconciler
+
+        self.client.force_authenticate(user=self.staff)
+        res = self.client.post(
+            '/api/config/',
+            {
+                'configs': [
+                    {
+                        'key': 'LLM_ROLE_OVERRIDES',
+                        'value': {
+                            'TimelineReconciler': {
+                                'base_url': 'https://reconciler.example.com/v1',
+                                'model': 'fast-reconcile-model',
+                                'reasoning': 'off',
+                                'api_key': 'sk-rec',
+                                'max_tokens': 1536,
+                            }
+                        },
+                    }
+                ]
+            },
+            format='json',
+        )
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        rec = TimelineReconciler()
+        self.assertEqual(rec.model, 'fast-reconcile-model')
+        self.assertEqual(rec.base_url, 'https://reconciler.example.com/v1')
+        self.assertEqual(rec.max_tokens, 1536)
+        self.assertFalse(rec._is_ollama)
+

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Badge, Button, Card, Col, Form, Modal, Row, Table } from 'react-bootstrap';
+import { Alert, Badge, Button, Card, Col, Form, InputGroup, ListGroup, Modal, Row, Spinner, Table } from 'react-bootstrap';
 import { formatDuration, formatFullTimestamp, formatRelativeTime } from '../../utils/formatters';
 import { ListFilterBar, ListPaginationBar } from '../ListToolbar';
 
@@ -16,6 +16,8 @@ function resolveHints(cfg = {}) {
 
 export default function OpsSourcesTab({
   feeds,
+  apiConnected = false,
+  api = null,
   onOpenInspector,
   onTriggerFeedFetch,
   onBulkAction,
@@ -31,6 +33,8 @@ export default function OpsSourcesTab({
   const [selectedIds, setSelectedIds] = useState([]);
   const [showModal, setShowModal] = useState(false);
   const [editingId, setEditingId] = useState(null);
+  const [discovering, setDiscovering] = useState(false);
+  const [discoveryResult, setDiscoveryResult] = useState(null);
   const [formState, setFormState] = useState({
     name: '',
     source_type: 'rss',
@@ -113,6 +117,7 @@ export default function OpsSourcesTab({
                 variant="primary"
                 onClick={() => {
                   setEditingId(null);
+                  setDiscoveryResult(null);
                   setFormState({
                     name: '',
                     source_type: 'rss',
@@ -286,6 +291,7 @@ export default function OpsSourcesTab({
                         onClick={() => {
                           const { contentMode, renderMode } = resolveHints(feed.config);
                           setEditingId(feed.id);
+                          setDiscoveryResult(null);
                           setFormState({
                             name: feed.name,
                             source_type: feed.source_type || 'rss',
@@ -412,14 +418,120 @@ export default function OpsSourcesTab({
             </Row>
             <Form.Group>
               <Form.Label className="small mb-1">Feed / Source URL</Form.Label>
-              <Form.Control
-                size="sm"
-                className="sumsaar-input"
-                placeholder="https://..."
-                value={formState.url}
-                onChange={(e) => setFormState((s) => ({ ...s, url: e.target.value }))}
-              />
+              <InputGroup size="sm">
+                <Form.Control
+                  className="sumsaar-input"
+                  placeholder="https://..."
+                  value={formState.url}
+                  onChange={(e) => setFormState((s) => ({ ...s, url: e.target.value }))}
+                />
+                {apiConnected && api?.discoverSource && (
+                  <Button
+                    variant="outline-primary"
+                    disabled={discovering || !formState.url.trim()}
+                    onClick={() => {
+                      setDiscovering(true);
+                      setDiscoveryResult(null);
+                      api
+                        .discoverSource(formState.url.trim())
+                        .then((res) => {
+                          setDiscoveryResult(res);
+                          if (res?.suggested_name && !formState.name.trim()) {
+                            setFormState((s) => ({ ...s, name: res.suggested_name }));
+                          }
+                        })
+                        .catch(() =>
+                          setDiscoveryResult({
+                            status: 'unreachable',
+                            detail: 'Discovery request failed.',
+                            discovered_feeds: [],
+                          })
+                        )
+                        .finally(() => setDiscovering(false));
+                    }}
+                  >
+                    {discovering ? (
+                      <>
+                        <Spinner animation="border" size="sm" className="me-1" />
+                        Probing...
+                      </>
+                    ) : (
+                      'Discover'
+                    )}
+                  </Button>
+                )}
+              </InputGroup>
             </Form.Group>
+
+            {discoveryResult && (
+              <div className="sumsaar-subpanel rounded-2 p-2">
+                <div className="small fw-semibold mb-1">{discoveryResult.detail}</div>
+                {discoveryResult.status === 'feeds_found' &&
+                  (discoveryResult.discovered_feeds || []).length > 0 && (
+                    <ListGroup variant="flush">
+                      {discoveryResult.discovered_feeds.map((df) => (
+                        <ListGroup.Item
+                          key={df.url}
+                          className="px-0 py-1 bg-transparent d-flex justify-content-between align-items-center gap-2"
+                          style={{ color: 'var(--text-color)', borderColor: 'var(--panel-border)' }}
+                        >
+                          <div className="small text-truncate">
+                            <strong>{df.title}</strong>{' '}
+                            <span className="sumsaar-muted">
+                              ({df.type.toUpperCase()} · {df.entry_count} items · {df.suggested_content_mode})
+                            </span>
+                            <div className="sumsaar-muted text-truncate" style={{ fontSize: '0.72rem' }}>
+                              {df.url}
+                            </div>
+                          </div>
+                          <Button
+                            size="sm"
+                            variant="outline-success"
+                            onClick={() =>
+                              setFormState((s) => ({
+                                ...s,
+                                name: s.name.trim() || df.title,
+                                url: df.url,
+                                source_type: 'rss',
+                                content_mode: df.suggested_content_mode || 'blurb',
+                                render_mode: discoveryResult.recommended_render_mode || 'auto',
+                              }))
+                            }
+                          >
+                            Use
+                          </Button>
+                        </ListGroup.Item>
+                      ))}
+                    </ListGroup>
+                  )}
+                {discoveryResult.status === 'web_only' && (
+                  <div className="d-flex justify-content-between align-items-center gap-2 mt-1">
+                    <span className="small sumsaar-muted">
+                      Use direct Web scraping ({discoveryResult.recommended_render_mode?.toUpperCase()})?
+                    </span>
+                    <Button
+                      size="sm"
+                      variant="outline-primary"
+                      onClick={() =>
+                        setFormState((s) => ({
+                          ...s,
+                          source_type: 'web',
+                          content_mode: 'blurb',
+                          render_mode: discoveryResult.recommended_render_mode || 'auto',
+                        }))
+                      }
+                    >
+                      Use Web Mode
+                    </Button>
+                  </div>
+                )}
+                {discoveryResult.status === 'unreachable' && (
+                  <Alert variant="warning" className="py-1 px-2 mb-0 mt-1 small">
+                    Could not auto-discover feeds for this URL.
+                  </Alert>
+                )}
+              </div>
+            )}
             <Row className="g-2">
               <Col xs={6}>
                 <Form.Group>

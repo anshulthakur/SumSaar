@@ -10,6 +10,7 @@ import OpsSourcesTab from '../components/ops/OpsSourcesTab';
 import OpsWorkbenchTab from '../components/ops/OpsWorkbenchTab';
 import OpsJobsTab, { formatDuration } from '../components/ops/OpsJobsTab';
 import OpsOverviewTab from '../components/ops/OpsOverviewTab';
+import OpsConfigTab from '../components/ops/OpsConfigTab';
 import { api } from '../api/client';
 
 describe('NavbarBar', () => {
@@ -793,5 +794,106 @@ describe('Section J Expanded Frontend Coverage', () => {
     fireEvent.click(screen.getByRole('button', { name: /hide context/i }));
     expect(screen.queryByText('Background rule')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: /show context \(\+1\)/i })).toBeInTheDocument();
+  });
+
+  it('discovers RSS feeds in OpsSourcesTab Add Source modal', async () => {
+    const discoverSource = vi.fn(() =>
+      Promise.resolve({
+        status: 'feeds_found',
+        suggested_name: 'Example News',
+        recommended_render_mode: 'ssr',
+        detail: 'Discovered 1 RSS/Atom feed(s).',
+        discovered_feeds: [
+          {
+            url: 'https://example.com/rss.xml',
+            title: 'Example RSS',
+            type: 'rss',
+            entry_count: 15,
+            suggested_content_mode: 'blurb',
+          },
+        ],
+      })
+    );
+    render(
+      <OpsSourcesTab
+        feeds={[]}
+        apiConnected
+        api={{ discoverSource }}
+        onOpenInspector={vi.fn()}
+        onTriggerFeedFetch={vi.fn()}
+        onBulkAction={vi.fn()}
+        onToggleFeedStatus={vi.fn()}
+        onAddSource={vi.fn()}
+        onEditSource={vi.fn()}
+        onDeleteSource={vi.fn()}
+        setConfirmAction={vi.fn()}
+        notify={vi.fn()}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: /add source/i }));
+    fireEvent.change(screen.getByPlaceholderText('https://...'), {
+      target: { value: 'https://example.com' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Discover' }));
+    expect(discoverSource).toHaveBeenCalledWith('https://example.com');
+    expect(await screen.findByText('Example RSS')).toBeInTheDocument();
+  });
+
+  it('saves per-role LLM overrides including TimelineReconciler in OpsConfigTab', async () => {
+    const saveConfig = vi.fn(() => Promise.resolve({}));
+    const roleEndpoints = [
+      {
+        role: 'TimelineReconciler',
+        label: 'Step 2: Timeline Reconciliation',
+        override: true,
+        baseUrl: 'https://api.example.com/v1',
+        model: 'gpt-4o-mini',
+        reasoning: 'off',
+        apiKey: 'sk-123',
+        maxTokens: '1536',
+      },
+    ];
+    render(
+      <OpsConfigTab
+        beatConfigs={[]}
+        setBeatConfigs={vi.fn()}
+        knobs={{
+          similarityThreshold: 0.72,
+          searchWindowHours: 48,
+          retentionDays: 7,
+          topTopicsCount: 12,
+          openaiBaseUrl: 'http://localhost:11434/v1',
+          summaryLlm: 'qwen3.5:4b',
+          reasoningLevel: 'off',
+          numCtx: 8192,
+        }}
+        setKnobs={vi.fn()}
+        roleEndpoints={roleEndpoints}
+        setRoleEndpoints={vi.fn()}
+        apiConnected
+        api={{ saveConfig }}
+        notify={vi.fn()}
+      />
+    );
+    expect(screen.getByText('TimelineReconciler')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Save Configuration' }));
+    expect(saveConfig).toHaveBeenCalledWith(
+      expect.objectContaining({
+        configs: expect.arrayContaining([
+          {
+            key: 'LLM_ROLE_OVERRIDES',
+            value: {
+              TimelineReconciler: {
+                base_url: 'https://api.example.com/v1',
+                model: 'gpt-4o-mini',
+                reasoning: 'off',
+                api_key: 'sk-123',
+                max_tokens: 1536,
+              },
+            },
+          },
+        ]),
+      })
+    );
   });
 });

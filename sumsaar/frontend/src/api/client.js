@@ -54,6 +54,8 @@ export const api = {
   getRawArticle: (id) => request(`/raw-articles/${id}/`),
   getPipelineOverview: () => request('/pipeline/'),
   getSources: () => request('/sources/'),
+  discoverSource: (url) =>
+    request('/sources/discover/', { method: 'POST', body: JSON.stringify({ url }) }),
   createSource: (payload) =>
     request('/sources/', { method: 'POST', body: JSON.stringify(payload) }),
   updateSource: (id, payload) =>

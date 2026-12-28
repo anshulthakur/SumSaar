@@ -13,12 +13,13 @@ from django_celery_beat.models import CrontabSchedule, PeriodicTask
 import redis
 
 from sumsaar.nlp import embed_text, extract_entities
-from sumsaar.runtime_config import get_runtime_config
+from sumsaar.runtime_config import get_runtime_config, invalidate_runtime_config_cache
 from sumsaar.settings import EMBEDDING_MODEL, OPENAI_BASE_URL, RERANKER_MODEL, SUMMARY_LLM
 from rest_framework import generics, permissions, status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from chitrapat.discovery import discover_source
 from chitrapat.models import (
     ArticleVector,
     ClusterEntity,
@@ -247,6 +248,18 @@ class DataSourceFetchView(APIView):
             {'status': 'ok', 'message': f'Queued fetch for {source.name}.'},
             status=status.HTTP_202_ACCEPTED,
         )
+
+
+class DataSourceDiscoverView(APIView):
+    """Discover RSS/Atom feeds and SSR/JS rendering hints for a pasted URL."""
+
+    permission_classes = [permissions.IsAdminUser]
+
+    def post(self, request):
+        url = (request.data.get('url') or '').strip()
+        if not url:
+            return Response({'detail': 'url is required.'}, status=400)
+        return Response(discover_source(url))
 
 
 class DataSourceBulkActionView(APIView):
@@ -560,6 +573,8 @@ class RuntimeConfigView(APIView):
                 key=str(item['key']),
                 defaults={'value': item['value']},
             )
+        if configs_payload:
+            invalidate_runtime_config_cache()
         for sched in schedules_payload:
             task = PeriodicTask.objects.filter(id=sched.get('id')).first()
             if not task:

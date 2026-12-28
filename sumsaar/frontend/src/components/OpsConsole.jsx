@@ -65,9 +65,10 @@ export default function OpsConsole({
   });
 
   const [roleEndpoints, setRoleEndpoints] = useState([
-    { role: 'FactExtractor', override: false, baseUrl: 'http://192.168.111.150:11434/v1', model: 'qwen3.5:4b', reasoning: 'off' },
-    { role: 'Summarizer', override: false, baseUrl: 'http://192.168.111.150:11434/v1', model: 'qwen3.5:4b', reasoning: 'low' },
-    { role: 'StoryUpdater', override: false, baseUrl: 'http://192.168.111.150:11434/v1', model: 'qwen3.5:4b', reasoning: 'low' },
+    { role: 'FactExtractor', label: 'Step 1: Fact Extraction', override: false, baseUrl: 'http://192.168.111.150:11434/v1', model: 'qwen3.5:4b', reasoning: 'off', apiKey: '', maxTokens: '' },
+    { role: 'TimelineReconciler', label: 'Step 2: Timeline Reconciliation', override: false, baseUrl: 'http://192.168.111.150:11434/v1', model: 'qwen3.5:4b', reasoning: 'off', apiKey: '', maxTokens: '' },
+    { role: 'Summarizer', label: 'New Stories & Compaction', override: false, baseUrl: 'http://192.168.111.150:11434/v1', model: 'qwen3.5:4b', reasoning: 'off', apiKey: '', maxTokens: '' },
+    { role: 'StoryUpdater', label: 'Step 3: Narrative Synthesis', override: false, baseUrl: 'http://192.168.111.150:11434/v1', model: 'qwen3.5:4b', reasoning: 'off', apiKey: '', maxTokens: '' },
   ]);
 
   const notify = (msg) => {
@@ -125,6 +126,8 @@ export default function OpsConsole({
                     baseUrl: ov.base_url || r.baseUrl,
                     model: ov.model || r.model,
                     reasoning: ov.reasoning || r.reasoning,
+                    apiKey: ov.api_key || '',
+                    maxTokens: ov.max_tokens || '',
                   }
                 : r;
             })
@@ -255,6 +258,8 @@ export default function OpsConsole({
         <Tab eventKey="feeds" title={`Sources (${feeds.length})`}>
           <OpsSourcesTab
             feeds={feeds}
+            apiConnected={apiConnected}
+            api={api}
             onOpenInspector={openSourceInspector}
             onTriggerFeedFetch={onTriggerFeedFetch}
             onBulkAction={(ids, action) => {
