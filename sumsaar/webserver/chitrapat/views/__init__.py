@@ -7,6 +7,7 @@ from .articles import (
 from .health import HealthCheckView
 from .operations import (
     ClusterActionView,
+    ClusterCompactView,
     ClusterItemsView,
     ClusterLeadImageView,
     ClusterMergeView,
@@ -38,6 +39,7 @@ __all__ = [
     'AuthLogoutView',
     'AuthMeView',
     'ClusterActionView',
+    'ClusterCompactView',
     'ClusterItemsView',
     'ClusterLeadImageView',
     'ClusterMergeView',

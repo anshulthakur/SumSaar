@@ -2,6 +2,7 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import NavbarBar from '../components/NavbarBar';
 import ArticleDetail from '../components/ArticleDetail';
+import ProfilePage from '../components/ProfilePage';
 import ReaderFeed from '../components/ReaderFeed';
 import OpsSourcesTab from '../components/ops/OpsSourcesTab';
 
@@ -47,6 +48,8 @@ describe('NavbarBar', () => {
       />
     );
     expect(screen.getByText('Operations Console')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /sign in/i })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /admin/i })).toBeInTheDocument();
   });
 });
 
@@ -95,6 +98,43 @@ describe('ArticleDetail', () => {
     fireEvent.click(nextLink);
 
     expect(screen.getByText(/Value 6/)).toBeInTheDocument();
+  });
+
+  it('renders related developing stories and navigates on click', () => {
+    const onSelectStory = vi.fn();
+    const story = {
+      id: 1,
+      headline: 'Single Source Wire',
+      status: 'developing',
+      topics: ['World'],
+      paragraphs: ['Body text.'],
+      updated_at: '2026-04-10',
+      facts_timeline: [],
+      sources: [],
+      related_stories: [
+        {
+          id: 99,
+          cluster_id: 99,
+          headline: 'Main 10-Source Developing Story',
+          status: 'developing',
+          source_count: 10,
+          similarity: 0.84,
+        },
+      ],
+    };
+    render(
+      <ArticleDetail
+        story={story}
+        onBack={vi.fn()}
+        onToggleLike={vi.fn()}
+        onToggleBookmark={vi.fn()}
+        onToggleFollowStory={vi.fn()}
+        onSelectStory={onSelectStory}
+      />
+    );
+    expect(screen.getByText('Possibly Related Developing Stories')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Main 10-Source Developing Story'));
+    expect(onSelectStory).toHaveBeenCalledWith(99);
   });
 });
 
@@ -249,5 +289,197 @@ describe('ReaderFeed', () => {
 
     fireEvent.change(screen.getByLabelText('Search topics'), { target: { value: 'Gam' } });
     expect(screen.getByRole('button', { name: 'Gamma' })).toBeInTheDocument();
+  });
+
+  it('defaults pageSize to 8 and supports 24 and 40 options', () => {
+    render(
+      <ReaderFeed
+        stories={[
+          {
+            id: 1,
+            headline: 'S1',
+            summary: 'Sum',
+            status: 'developing',
+            topics: ['Alpha'],
+            sources: [],
+            updated_iso: '2026-04-12T10:00:00Z',
+          },
+        ]}
+        availableTopics={['Alpha']}
+        selectedTopic="All"
+        setSelectedTopic={vi.fn()}
+        statusFilter="all"
+        setStatusFilter={vi.fn()}
+        feedMode="all"
+        setFeedMode={vi.fn()}
+        searchQuery=""
+        followedTopics={[]}
+        excludedTopics={[]}
+        onSelectStory={vi.fn()}
+        onToggleLike={vi.fn()}
+        onToggleBookmark={vi.fn()}
+        onToggleFollowStory={vi.fn()}
+      />
+    );
+
+    const select = screen.getByLabelText('Stories per page');
+    expect(select.value).toBe('8');
+    expect(screen.getByRole('option', { name: '24 / page' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: '40 / page' })).toBeInTheDocument();
+  });
+
+  it('filters between Developing (2+) and Fresh Wires (1)', () => {
+    const stories = [
+      {
+        id: 1,
+        headline: 'Multi Source Story',
+        summary: 'M',
+        status: 'developing',
+        topics: ['Alpha'],
+        sources: [{ id: 1 }, { id: 2 }],
+        updated_iso: '2026-04-12T10:00:00Z',
+      },
+      {
+        id: 2,
+        headline: 'Single Wire Story',
+        summary: 'W',
+        status: 'developing',
+        topics: ['Alpha'],
+        sources: [{ id: 3 }],
+        updated_iso: '2026-04-11T10:00:00Z',
+      },
+    ];
+    render(
+      <ReaderFeed
+        stories={stories}
+        availableTopics={['Alpha']}
+        selectedTopic="All"
+        setSelectedTopic={vi.fn()}
+        statusFilter="all"
+        setStatusFilter={vi.fn()}
+        feedMode="all"
+        setFeedMode={vi.fn()}
+        searchQuery=""
+        followedTopics={[]}
+        excludedTopics={[]}
+        onSelectStory={vi.fn()}
+        onToggleLike={vi.fn()}
+        onToggleBookmark={vi.fn()}
+        onToggleFollowStory={vi.fn()}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Developing (2+)' }));
+    expect(screen.getByText('Multi Source Story')).toBeInTheDocument();
+    expect(screen.queryByText('Single Wire Story')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Fresh Wires (1)' }));
+    expect(screen.getByText('Single Wire Story')).toBeInTheDocument();
+    expect(screen.queryByText('Multi Source Story')).not.toBeInTheDocument();
+  });
+
+  it('shows inline Follow button for selected topic on main UI', () => {
+    const onToggleFollowTopic = vi.fn();
+    render(
+      <ReaderFeed
+        stories={[]}
+        availableTopics={['Israel', 'Policy']}
+        selectedTopic="Israel"
+        setSelectedTopic={vi.fn()}
+        statusFilter="all"
+        setStatusFilter={vi.fn()}
+        feedMode="all"
+        setFeedMode={vi.fn()}
+        searchQuery=""
+        followedTopics={[]}
+        excludedTopics={[]}
+        onToggleFollowTopic={onToggleFollowTopic}
+        onToggleExcludeTopic={vi.fn()}
+        onSelectStory={vi.fn()}
+        onToggleLike={vi.fn()}
+        onToggleBookmark={vi.fn()}
+        onToggleFollowStory={vi.fn()}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: /follow israel/i }));
+    expect(onToggleFollowTopic).toHaveBeenCalledWith('Israel');
+  });
+
+  it('renders curated topical sections in For You mode', () => {
+    const stories = [
+      {
+        id: 1,
+        headline: 'Israel Story',
+        summary: 'S1',
+        status: 'developing',
+        topics: ['Israel'],
+        sources: [],
+        following: false,
+        updated_iso: '2026-04-12T10:00:00Z',
+      },
+      {
+        id: 2,
+        headline: 'Followed Specific Story',
+        summary: 'S2',
+        status: 'developing',
+        topics: ['Science'],
+        sources: [],
+        following: true,
+        updated_iso: '2026-04-11T10:00:00Z',
+      },
+    ];
+    render(
+      <ReaderFeed
+        stories={stories}
+        availableTopics={['Israel', 'Science']}
+        selectedTopic="All"
+        setSelectedTopic={vi.fn()}
+        statusFilter="all"
+        setStatusFilter={vi.fn()}
+        feedMode="following"
+        setFeedMode={vi.fn()}
+        searchQuery=""
+        followedTopics={['Israel']}
+        excludedTopics={[]}
+        onSelectStory={vi.fn()}
+        onToggleLike={vi.fn()}
+        onToggleBookmark={vi.fn()}
+        onToggleFollowStory={vi.fn()}
+      />
+    );
+    expect(screen.getByText('Followed Developing Stories')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /view all israel/i })).toBeInTheDocument();
+  });
+});
+
+describe('ProfilePage', () => {
+  it('allows turning followed and muted topics on and off', () => {
+    const onToggleFollowTopic = vi.fn();
+    const onToggleExcludeTopic = vi.fn();
+    render(
+      <ProfilePage
+        user={{ authenticated: true, username: 'admin', is_staff: true }}
+        apiConnected
+        followedTopics={['Israel']}
+        excludedTopics={['Cricket']}
+        onToggleFollowTopic={onToggleFollowTopic}
+        onToggleExcludeTopic={onToggleExcludeTopic}
+        pageSize={8}
+        onPageSizeChange={vi.fn()}
+        sortOrder="last_modified"
+        onSortOrderChange={vi.fn()}
+        theme="light"
+        onToggleTheme={vi.fn()}
+        bookmarkedStories={[]}
+        onSelectStory={vi.fn()}
+        onToggleBookmark={vi.fn()}
+        onOpenLogin={vi.fn()}
+        onLogout={vi.fn()}
+        onBack={vi.fn()}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Israel' }));
+    expect(onToggleFollowTopic).toHaveBeenCalledWith('Israel');
+    fireEvent.click(screen.getByRole('button', { name: 'Cricket' }));
+    expect(onToggleExcludeTopic).toHaveBeenCalledWith('Cricket');
   });
 });

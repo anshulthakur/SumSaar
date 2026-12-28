@@ -11,6 +11,7 @@ class UserProfile(models.Model):
     user = models.OneToOneField(User, on_delete=models.CASCADE)
     followed_topics = models.JSONField(default=list)
     excluded_topics = models.JSONField(default=list)
+    ui_preferences = models.JSONField(default=dict, blank=True)
     interest_vector = VectorField(dimensions=384, null=True, blank=True)
 
 

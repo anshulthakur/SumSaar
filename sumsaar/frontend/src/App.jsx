@@ -4,18 +4,39 @@ import { api } from './api/client';
 import ArticleDetail from './components/ArticleDetail';
 import NavbarBar from './components/NavbarBar';
 import OpsConsole from './components/OpsConsole';
+import ProfilePage from './components/ProfilePage';
 import ReaderFeed from './components/ReaderFeed';
 import { ALL_TOPICS, MOCK_FEEDS, MOCK_STORIES, MOCK_UNCLUSTERED_ARTICLES } from './data/mockData';
+
+const VALID_PAGE_SIZES = [4, 8, 12, 24, 40];
+
+function readPageSizeCookie() {
+  if (typeof document === 'undefined') return 8;
+  const match = document.cookie.match(/(?:^| )sumsaar_page_size=(\d+)/);
+  const parsed = match ? Number(match[1]) : 8;
+  return VALID_PAGE_SIZES.includes(parsed) ? parsed : 8;
+}
+
+function writePageSizeCookie(size) {
+  if (typeof document === 'undefined') return;
+  document.cookie = `sumsaar_page_size=${size}; path=/; max-age=31536000; SameSite=Lax`;
+}
 
 function parseRoute(pathname) {
   const parts = pathname.replace(/^\/+|\/+$/g, '').split('/').filter(Boolean);
   if (parts[0] === 'articles' && parts[1]) {
-    return { mode: 'reader', storyId: Number(parts[1]) || null, opsTab: 'overview' };
+    return { mode: 'reader', storyId: Number(parts[1]) || null, opsTab: 'overview', feedMode: 'all' };
+  }
+  if (parts[0] === 'for-you') {
+    return { mode: 'reader', storyId: null, opsTab: 'overview', feedMode: 'following' };
   }
   if (parts[0] === 'ops') {
-    return { mode: 'ops', storyId: null, opsTab: parts[1] || 'overview' };
+    return { mode: 'ops', storyId: null, opsTab: parts[1] || 'overview', feedMode: 'all' };
   }
-  return { mode: 'reader', storyId: null, opsTab: 'overview' };
+  if (parts[0] === 'profile') {
+    return { mode: 'profile', storyId: null, opsTab: 'overview', feedMode: 'all' };
+  }
+  return { mode: 'reader', storyId: null, opsTab: 'overview', feedMode: 'all' };
 }
 
 export default function App() {
@@ -32,16 +53,20 @@ export default function App() {
 
   const [selectedTopic, setSelectedTopic] = useState('All');
   const [statusFilter, setStatusFilter] = useState('all');
-  const [feedMode, setFeedMode] = useState('all');
+  const [feedMode, setFeedMode] = useState(initialRoute.feedMode || 'all');
   const [searchQuery, setSearchQuery] = useState('');
 
   const [followedTopics, setFollowedTopics] = useState(['AI & Tech', 'Infrastructure']);
   const [excludedTopics, setExcludedTopics] = useState([]);
   const [showPrefs, setShowPrefs] = useState(false);
   const [topTopicsCount, setTopTopicsCount] = useState(12);
+  const [pageSize, setPageSize] = useState(readPageSizeCookie);
   const [apiConnected, setApiConnected] = useState(false);
   const [searchResults, setSearchResults] = useState(null);
   const [topicResults, setTopicResults] = useState(null);
+  const [sortOrder, setSortOrder] = useState('last_modified');
+  const [wireMode, setWireMode] = useState('all');
+  const [fetchedStory, setFetchedStory] = useState(null);
   const [user, setUser] = useState(null);
   const [showLogin, setShowLogin] = useState(false);
   const [loginCreds, setLoginCreds] = useState({ username: '', password: '' });
@@ -61,6 +86,9 @@ export default function App() {
     setActiveMode(next.mode);
     setSelectedStoryId(next.storyId);
     setOpsTab(next.opsTab);
+    if (next.mode === 'reader' && !next.storyId) {
+      setFeedMode(next.feedMode || 'all');
+    }
   };
 
   useEffect(() => {
@@ -69,6 +97,9 @@ export default function App() {
       setActiveMode(next.mode);
       setSelectedStoryId(next.storyId);
       setOpsTab(next.opsTab);
+      if (next.mode === 'reader' && !next.storyId) {
+        setFeedMode(next.feedMode || 'all');
+      }
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
@@ -126,6 +157,9 @@ export default function App() {
         }
       : null;
 
+    const wordCount = (a.content || '').trim().split(/\s+/).filter(Boolean).length;
+    const readMins = Math.max(1, Math.ceil(wordCount / 200));
+
     return {
       id: a.id,
       cluster_id: a.cluster_id,
@@ -136,13 +170,15 @@ export default function App() {
       status: a.status || 'developing',
       updated_at: new Date(a.updated_at).toLocaleString(),
       updated_iso: a.updated_at,
-      read_time: '3 min read',
-      likes: 0,
-      bookmarked: false,
-      following: false,
+      read_time: `${readMins} min read`,
+      likes: a.likes_count || 0,
+      liked: Boolean(a.liked),
+      bookmarked: Boolean(a.bookmarked),
+      following: Boolean(a.followed),
       rrf_score: a.rrf_score || 0,
       paragraphs: (a.content || '').split('\n\n').filter(Boolean),
       facts_timeline: a.facts_timeline || [],
+      related_stories: a.related_stories || null,
       sources,
     };
   };
@@ -192,6 +228,11 @@ export default function App() {
               if (active && prefs) {
                 setFollowedTopics(prefs.followed_topics || []);
                 setExcludedTopics(prefs.excluded_topics || []);
+                if (prefs.page_size && VALID_PAGE_SIZES.includes(Number(prefs.page_size))) {
+                  const ps = Number(prefs.page_size);
+                  setPageSize(ps);
+                  writePageSizeCookie(ps);
+                }
               }
             })
             .catch(() => {});
@@ -254,13 +295,32 @@ export default function App() {
   }, [searchQuery, apiConnected]);
 
   useEffect(() => {
-    if (!apiConnected || selectedTopic === 'All') {
+    if (!apiConnected) return;
+    if (
+      selectedTopic === 'All' &&
+      sortOrder === 'last_modified' &&
+      wireMode === 'all' &&
+      feedMode !== 'following'
+    ) {
       setTopicResults(null);
       return;
     }
     let active = true;
+    const params = { sort: sortOrder, page_size: 50 };
+    if (selectedTopic !== 'All') {
+      params.topic = selectedTopic;
+    }
+    if (wireMode !== 'all') {
+      params.wire_mode = wireMode;
+    }
+    if (feedMode === 'following') {
+      if (followedTopics.length > 0) {
+        params.topics = followedTopics.join(',');
+      }
+      params.followed_only = '1';
+    }
     api
-      .getArticles({ topic: selectedTopic, page_size: 50 })
+      .getArticles(params)
       .then((res) => {
         if (!active) return;
         const list = Array.isArray(res) ? res : res?.results || [];
@@ -272,30 +332,42 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [selectedTopic, apiConnected]);
+  }, [selectedTopic, sortOrder, wireMode, feedMode, followedTopics, apiConnected]);
 
   const toggleTheme = () => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
 
+  const updateStoryInState = (id, updater) => {
+    setStories((prev) => prev.map((s) => (s.id === id ? updater(s) : s)));
+    setTopicResults((prev) => (prev ? prev.map((s) => (s.id === id ? updater(s) : s)) : prev));
+    setSearchResults((prev) => (prev ? prev.map((s) => (s.id === id ? updater(s) : s)) : prev));
+    setFetchedStory((prev) => (prev && prev.id === id ? updater(prev) : prev));
+  };
+
+  const isSignedIn = Boolean(user && (user.authenticated || user.username));
+
   const handleToggleLike = (id) => {
-    setStories((prev) => prev.map((s) => (s.id === id ? { ...s, likes: s.likes + 1 } : s)));
-    if (apiConnected && user?.authenticated) {
+    updateStoryInState(id, (s) => ({
+      ...s,
+      liked: !s.liked,
+      likes: s.liked ? Math.max(0, (s.likes || 1) - 1) : (s.likes || 0) + 1,
+    }));
+    if (apiConnected && isSignedIn) {
       api.interactArticle(id, 'like').catch(() => {});
     }
   };
 
   const handleToggleBookmark = (id) => {
-    setStories((prev) =>
-      prev.map((s) => (s.id === id ? { ...s, bookmarked: !s.bookmarked } : s))
-    );
-    if (apiConnected && user?.authenticated) {
+    updateStoryInState(id, (s) => ({ ...s, bookmarked: !s.bookmarked }));
+    if (apiConnected && isSignedIn) {
       api.interactArticle(id, 'bookmark').catch(() => {});
     }
   };
 
   const handleToggleFollowStory = (id) => {
-    setStories((prev) =>
-      prev.map((s) => (s.id === id ? { ...s, following: !s.following } : s))
-    );
+    updateStoryInState(id, (s) => ({ ...s, following: !s.following }));
+    if (apiConnected && isSignedIn) {
+      api.interactArticle(id, 'follow').catch(() => {});
+    }
   };
 
   const handleToggleFeedStatus = (feedId, newStatus) => {
@@ -387,6 +459,15 @@ export default function App() {
   ).sort();
   const availableTopics = liveTopics.length > 0 ? liveTopics : ALL_TOPICS;
 
+  const handlePageSizeChange = (nextSize) => {
+    const validSize = VALID_PAGE_SIZES.includes(Number(nextSize)) ? Number(nextSize) : 8;
+    setPageSize(validSize);
+    writePageSizeCookie(validSize);
+    if (apiConnected && user) {
+      api.savePreferences({ page_size: validSize }).catch(() => {});
+    }
+  };
+
   const toggleTopicList = (topic, list, setList, otherList, setOtherList) => {
     if (list.includes(topic)) {
       setList(list.filter((t) => t !== topic));
@@ -398,7 +479,29 @@ export default function App() {
     }
   };
 
-  const selectedStory = stories.find((s) => s.id === selectedStoryId) || null;
+  const allLoadedStories = [...(searchResults || []), ...(topicResults || []), ...stories];
+  const baseStory = allLoadedStories.find((s) => s.id === selectedStoryId) || null;
+  const selectedStory =
+    fetchedStory && fetchedStory.id === selectedStoryId ? fetchedStory : baseStory;
+
+  useEffect(() => {
+    if (!apiConnected || !selectedStoryId) {
+      setFetchedStory(null);
+      return;
+    }
+    let active = true;
+    api
+      .getArticle(selectedStoryId)
+      .then((art) => {
+        if (active && art?.id) {
+          setFetchedStory(mapArticle(art));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [selectedStoryId, apiConnected]);
   const bookmarkedStories = stories.filter((s) => s.bookmarked);
 
   return (
@@ -406,7 +509,9 @@ export default function App() {
       <NavbarBar
         activeMode={activeMode}
         setActiveMode={(mode) => {
-          navigate(mode === 'ops' ? `/ops/${opsTab}` : '/');
+          if (mode === 'ops') navigate(`/ops/${opsTab}`);
+          else if (mode === 'profile') navigate('/profile');
+          else navigate('/');
         }}
         theme={theme}
         toggleTheme={toggleTheme}
@@ -424,6 +529,27 @@ export default function App() {
           api.authLogout().catch(() => {});
           setUser(null);
         }}
+        onLogoClick={() => {
+          setSelectedTopic('All');
+          setSearchQuery('');
+          setStatusFilter('all');
+          setFeedMode('all');
+          setWireMode('all');
+          setSortOrder('last_modified');
+          setTopicResults(null);
+          setSearchResults(null);
+          navigate('/');
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+          if (apiConnected) {
+            api
+              .getArticles({ page_size: 50 })
+              .then((res) => {
+                const list = Array.isArray(res) ? res : res?.results || [];
+                setStories(list.map(mapArticle));
+              })
+              .catch(() => {});
+          }
+        }}
       />
 
       <Container fluid="xl" className="py-4 flex-grow-1">
@@ -435,6 +561,7 @@ export default function App() {
               onToggleLike={handleToggleLike}
               onToggleBookmark={handleToggleBookmark}
               onToggleFollowStory={handleToggleFollowStory}
+              onSelectStory={(id) => navigate(`/articles/${id}`)}
             />
           ) : (
             <ReaderFeed
@@ -452,16 +579,87 @@ export default function App() {
               statusFilter={statusFilter}
               setStatusFilter={setStatusFilter}
               feedMode={feedMode}
-              setFeedMode={setFeedMode}
+              setFeedMode={(mode) => {
+                setFeedMode(mode);
+                navigate(mode === 'following' ? '/for-you' : '/');
+              }}
               searchQuery={searchQuery}
               followedTopics={followedTopics}
               excludedTopics={excludedTopics}
+              onToggleFollowTopic={(topic) =>
+                toggleTopicList(
+                  topic,
+                  followedTopics,
+                  setFollowedTopics,
+                  excludedTopics,
+                  setExcludedTopics
+                )
+              }
+              onToggleExcludeTopic={(topic) => {
+                toggleTopicList(
+                  topic,
+                  excludedTopics,
+                  setExcludedTopics,
+                  followedTopics,
+                  setFollowedTopics
+                );
+                if (selectedTopic === topic) setSelectedTopic('All');
+              }}
               onSelectStory={(s) => navigate(`/articles/${s.id}`)}
               onToggleLike={handleToggleLike}
               onToggleBookmark={handleToggleBookmark}
               onToggleFollowStory={handleToggleFollowStory}
+              pageSize={pageSize}
+              setPageSize={handlePageSizeChange}
+              sortOrder={sortOrder}
+              setSortOrder={setSortOrder}
+              wireMode={wireMode}
+              setWireMode={setWireMode}
             />
           )
+        ) : activeMode === 'profile' ? (
+          <ProfilePage
+            user={user}
+            apiConnected={apiConnected}
+            followedTopics={followedTopics}
+            excludedTopics={excludedTopics}
+            onToggleFollowTopic={(topic) =>
+              toggleTopicList(
+                topic,
+                followedTopics,
+                setFollowedTopics,
+                excludedTopics,
+                setExcludedTopics
+              )
+            }
+            onToggleExcludeTopic={(topic) =>
+              toggleTopicList(
+                topic,
+                excludedTopics,
+                setExcludedTopics,
+                followedTopics,
+                setFollowedTopics
+              )
+            }
+            pageSize={pageSize}
+            onPageSizeChange={handlePageSizeChange}
+            sortOrder={sortOrder}
+            onSortOrderChange={setSortOrder}
+            theme={theme}
+            onToggleTheme={toggleTheme}
+            bookmarkedStories={bookmarkedStories}
+            onSelectStory={(b) => navigate(`/articles/${b.id}`)}
+            onToggleBookmark={handleToggleBookmark}
+            onOpenLogin={() => {
+              setLoginError('');
+              setShowLogin(true);
+            }}
+            onLogout={() => {
+              api.authLogout().catch(() => {});
+              setUser(null);
+            }}
+            onBack={() => navigate('/')}
+          />
         ) : !user?.is_staff ? (
           <Card className="sumsaar-surface rounded-3 p-4 text-center mx-auto" style={{ maxWidth: '480px' }}>
             <Card.Body>
@@ -547,13 +745,13 @@ export default function App() {
 
       <Modal show={showPrefs} onHide={() => setShowPrefs(false)} centered>
         <Modal.Header closeButton>
-          <Modal.Title className="h5 fw-bold">Reader Preferences & Saved</Modal.Title>
+          <Modal.Title className="h5 fw-bold">Quick Preferences & Saved</Modal.Title>
         </Modal.Header>
         <Modal.Body>
-          <div className="mb-4">
-            <div className="fw-semibold small mb-2">Followed Topics (For You)</div>
+          <div className="mb-3">
+            <div className="fw-semibold small mb-2">Broad Categories (For You)</div>
             <div className="d-flex flex-wrap gap-2">
-              {availableTopics.map((topic) => (
+              {ALL_TOPICS.map((topic) => (
                 <Form.Check
                   key={`follow-${topic}`}
                   type="switch"
@@ -574,28 +772,50 @@ export default function App() {
             </div>
           </div>
 
-          <div className="mb-4">
-            <div className="fw-semibold small mb-2">Excluded Topics (Hidden from Feed)</div>
-            <div className="d-flex flex-wrap gap-2">
-              {availableTopics.map((topic) => (
-                <Form.Check
-                  key={`exclude-${topic}`}
-                  type="switch"
-                  id={`exclude-${topic}`}
-                  label={topic}
-                  checked={excludedTopics.includes(topic)}
-                  onChange={() =>
-                    toggleTopicList(
-                      topic,
-                      excludedTopics,
-                      setExcludedTopics,
-                      followedTopics,
-                      setFollowedTopics
-                    )
-                  }
-                />
-              ))}
-            </div>
+          <div className="mb-3 d-flex flex-wrap gap-3 align-items-center">
+            <Form.Group className="flex-grow-1">
+              <Form.Label className="small mb-1">Stories / Page</Form.Label>
+              <Form.Select
+                size="sm"
+                className="sumsaar-input"
+                value={pageSize}
+                onChange={(e) => handlePageSizeChange(Number(e.target.value))}
+              >
+                {[4, 8, 12, 24, 40].map((n) => (
+                  <option key={n} value={n}>
+                    {n} / page
+                  </option>
+                ))}
+              </Form.Select>
+            </Form.Group>
+            <Form.Group className="flex-grow-1">
+              <Form.Label className="small mb-1">Default Sort</Form.Label>
+              <Form.Select
+                size="sm"
+                className="sumsaar-input"
+                value={sortOrder}
+                onChange={(e) => setSortOrder(e.target.value)}
+              >
+                <option value="last_modified">Last Modified</option>
+                <option value="newest">Newest Added</option>
+                <option value="oldest">Oldest First</option>
+                <option value="sources">Most Sources</option>
+              </Form.Select>
+            </Form.Group>
+          </div>
+
+          <div className="mb-3">
+            <Button
+              size="sm"
+              variant="outline-primary"
+              onClick={() => {
+                setShowPrefs(false);
+                navigate('/profile');
+              }}
+            >
+              <i className="bi bi-person-gear me-1" />
+              Manage Followed Topics & Profile →
+            </Button>
           </div>
 
           <div>
@@ -689,6 +909,27 @@ export default function App() {
                 const res = await api.authLogin(loginCreds.username, loginCreds.password);
                 setUser({ authenticated: true, ...res });
                 setShowLogin(false);
+                api
+                  .getArticles({ page_size: 50, sort: sortOrder })
+                  .then((artRes) => {
+                    const list = Array.isArray(artRes) ? artRes : artRes?.results || [];
+                    setStories(list.map(mapArticle));
+                  })
+                  .catch(() => {});
+                api
+                  .getPreferences()
+                  .then((prefs) => {
+                    if (prefs) {
+                      setFollowedTopics(prefs.followed_topics || []);
+                      setExcludedTopics(prefs.excluded_topics || []);
+                      if (prefs.page_size && VALID_PAGE_SIZES.includes(Number(prefs.page_size))) {
+                        const ps = Number(prefs.page_size);
+                        setPageSize(ps);
+                        writePageSizeCookie(ps);
+                      }
+                    }
+                  })
+                  .catch(() => {});
               } catch {
                 setLoginError('Invalid username or password.');
               }

@@ -55,6 +55,7 @@ class Command(BaseCommand):
         schedules = [
             ('fetch_articles_every_15m', 'chitrapat.tasks.fetch_articles_task', '*/15', '*', '*', '*', '*', 'ingestion'),
             ('resynthesize_developing_6h', 'chitrapat.tasks.resynthesize_developing_clusters', '0', '*/6', '*', '*', '*', 'llm'),
+            ('compact_developing_clusters_2h', 'chitrapat.tasks.compact_developing_clusters', '0', '*/2', '*', '*', '*', 'llm'),
             ('archive_expired_raw_daily', 'chitrapat.tasks.archive_expired_raw_articles', '0', '2', '*', '*', '*', 'ingestion'),
         ]
         created_tasks = 0

@@ -34,7 +34,11 @@ from chitrapat.serializers import (
     RuntimeConfigSerializer,
 )
 from chitrapat.serializers.operations import build_source_telemetry_map
-from chitrapat.tasks import fetch_articles_task, resynthesize_developing_clusters
+from chitrapat.tasks import (
+    compact_developing_clusters,
+    fetch_articles_task,
+    resynthesize_developing_clusters,
+)
 from .pagination import StandardResultsPagination, apply_date_and_sort
 
 
@@ -403,6 +407,19 @@ class ClusterMergeView(APIView):
         source_cluster.status = 'archived'
         source_cluster.save(update_fields=['status', 'last_updated'])
         return Response({'cluster_id': target.id, 'merged_sources': merged_sources})
+
+
+class ClusterCompactView(APIView):
+    """Trigger asynchronous compaction of overlapping developing clusters."""
+
+    permission_classes = [OpsPermission]
+
+    def post(self, request):
+        compact_developing_clusters.delay()
+        return Response(
+            {'status': 'ok', 'message': 'Cluster compaction queued.'},
+            status=status.HTTP_202_ACCEPTED,
+        )
 
 
 class KeywordAnalyticsView(APIView):

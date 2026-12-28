@@ -1,11 +1,39 @@
+from typing import Literal
+
 from django.contrib.auth import authenticate, login, logout
+from django.db import transaction
 from django.middleware.csrf import get_token
 from django.shortcuts import get_object_or_404
+from pydantic import BaseModel, ConfigDict, ValidationError
 from rest_framework import permissions, status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from chitrapat.models import SynthesizedArticle, UserInteraction, UserProfile
+
+
+class UIPreferencesSchema(BaseModel):
+    """Strict schema for UserProfile.ui_preferences (UI/display knobs only)."""
+
+    model_config = ConfigDict(extra='forbid')
+
+    page_size: Literal[4, 8, 12, 24, 40] = 8
+    default_sort: Literal['last_modified', 'newest', 'oldest', 'sources'] = 'last_modified'
+    theme: Literal['light', 'dark'] = 'light'
+    topic_rank_mode: Literal['hot', 'top', 'latest'] = 'hot'
+
+
+def _serialize_preferences(profile: UserProfile) -> dict:
+    try:
+        ui = UIPreferencesSchema.model_validate(profile.ui_preferences or {}).model_dump()
+    except ValidationError:
+        ui = UIPreferencesSchema().model_dump()
+    return {
+        'followed_topics': profile.followed_topics,
+        'excluded_topics': profile.excluded_topics,
+        'ui_preferences': ui,
+        'page_size': ui['page_size'],
+    }
 
 
 class AuthLoginView(APIView):
@@ -63,26 +91,47 @@ class UserPreferencesView(APIView):
 
     def get(self, request):
         profile, _ = UserProfile.objects.get_or_create(user=request.user)
-        return Response(
-            {
-                'followed_topics': profile.followed_topics,
-                'excluded_topics': profile.excluded_topics,
-            }
-        )
+        return Response(_serialize_preferences(profile))
 
     def put(self, request):
-        profile, _ = UserProfile.objects.get_or_create(user=request.user)
-        if 'followed_topics' in request.data:
-            profile.followed_topics = list(request.data['followed_topics'])
-        if 'excluded_topics' in request.data:
-            profile.excluded_topics = list(request.data['excluded_topics'])
-        profile.save(update_fields=['followed_topics', 'excluded_topics'])
-        return Response(
-            {
-                'followed_topics': profile.followed_topics,
-                'excluded_topics': profile.excluded_topics,
-            }
-        )
+        with transaction.atomic():
+            profile, _ = UserProfile.objects.select_for_update().get_or_create(user=request.user)
+            update_fields = []
+            if 'followed_topics' in request.data:
+                profile.followed_topics = list(request.data['followed_topics'])
+                update_fields.append('followed_topics')
+            if 'excluded_topics' in request.data:
+                profile.excluded_topics = list(request.data['excluded_topics'])
+                update_fields.append('excluded_topics')
+
+            incoming_ui = dict(profile.ui_preferences or {})
+            has_ui_update = False
+            if 'ui_preferences' in request.data:
+                if not isinstance(request.data['ui_preferences'], dict):
+                    return Response(
+                        {'detail': 'ui_preferences must be a JSON object.'},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                incoming_ui.update(request.data['ui_preferences'])
+                has_ui_update = True
+            if 'page_size' in request.data:
+                incoming_ui['page_size'] = request.data['page_size']
+                has_ui_update = True
+
+            if has_ui_update:
+                try:
+                    validated = UIPreferencesSchema.model_validate(incoming_ui)
+                except ValidationError as exc:
+                    return Response(
+                        {'detail': 'Invalid ui_preferences.', 'errors': exc.errors()},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                profile.ui_preferences = validated.model_dump()
+                update_fields.append('ui_preferences')
+
+            if update_fields:
+                profile.save(update_fields=update_fields)
+            return Response(_serialize_preferences(profile))
 
 
 class ArticleInteractionView(APIView):
@@ -93,7 +142,7 @@ class ArticleInteractionView(APIView):
     def post(self, request, pk):
         article = get_object_or_404(SynthesizedArticle, pk=pk)
         itype = request.data.get('interaction_type', 'like')
-        if itype in ('like', 'bookmark'):
+        if itype in ('like', 'bookmark', 'follow'):
             existing = UserInteraction.objects.filter(
                 user=request.user, article=article, interaction_type=itype
             )

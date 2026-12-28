@@ -133,7 +133,9 @@ class FactExtractor(LLM):
             'Extract key atomic facts, figures, dates, and distinct events from the text. '
             'Return strict JSON matching the schema with a list of facts '
             '(entity, value, timestamp, source, conflict_resolved=false). '
-            'Focus on verifiable hard information and ignore opinions or fluff.'
+            'Only include dated chronological events or key factual milestones; '
+            'always populate timestamp (e.g. "YYYY-MM-DD", "Month YYYY", or "Month DD, YYYY"), '
+            'never emit meta-dates like publication date, and keep value as a complete event statement.'
         )
 
 
@@ -145,7 +147,8 @@ class StoryUpdater(LLM):
         self.system_prompt = (
             'You are a news editor maintaining a developing story. '
             'Given Current Story, Existing Facts Timeline, and New Facts, '
-            'produce an updated headline, comprehensive narrative, keywords, and merged facts_timeline. '
+            'produce an updated headline, comprehensive narrative, keywords, and chronologically ordered facts_timeline. '
+            'Always preserve accurate timestamps (YYYY-MM-DD or Month YYYY) on each timeline item. '
             'If a new fact contradicts or updates an older number/status, resolve the conflict '
             'chronologically, set conflict_resolved=true on the updated fact, and reflect the latest figure '
             'in the narrative without deleting relevant historical context.'
@@ -159,5 +162,6 @@ class Summarizer(LLM):
         super().__init__(**kwargs)
         self.system_prompt = (
             'Write a clear, factual news synthesis based on the provided article. '
-            'Return strict JSON with title, content, keywords, and initial atomic facts_timeline.'
+            'Return strict JSON with title, content, keywords, and a chronologically ordered facts_timeline '
+            'with populated timestamps (YYYY-MM-DD or Month YYYY) for each milestone.'
         )

@@ -7,7 +7,11 @@ from django.utils import timezone
 from chitrapat.models import PipelineEvent, RawArticle, RuntimeConfig, StoryCluster
 from sumsaar.ingestion import get_storage_backend
 from sumsaar.llm import LLMArticle, Summarizer
-from sumsaar.pipeline import process_incoming_article
+from sumsaar.pipeline import (
+    compact_developing_clusters_core,
+    process_incoming_article,
+    settle_stale_developing_clusters,
+)
 from sumsaar.rss import main as rss_main
 from sumsaar.settings import RAW_ARTICLE_RETENTION_DAYS
 
@@ -63,7 +67,22 @@ def resynthesize_developing_clusters(cluster_id=None):
         article.content = res.content
         article.save(update_fields=['headline', 'content', 'updated_at'])
         updated_count += 1
+    if cluster_id is None:
+        settle_stale_developing_clusters()
     return updated_count
+
+
+@shared_task(
+    queue='llm',
+    autoretry_for=(Exception,),
+    retry_backoff=True,
+    max_retries=2,
+)
+def compact_developing_clusters(max_distance: float = 0.28, limit: int = 50):
+    """Merge overlapping developing StoryClusters using primary RawArticle contents."""
+    merged = compact_developing_clusters_core(max_distance=max_distance, limit=limit)
+    settle_stale_developing_clusters()
+    return merged
 
 
 @shared_task(

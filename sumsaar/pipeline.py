@@ -34,6 +34,7 @@ from sumsaar.settings import (
     LONG_RUNNING_WINDOW_DAYS,
     SIMILARITY_DISTANCE_THRESHOLD,
 )
+from sumsaar.timeline import normalize_facts_timeline
 
 logger = logging.getLogger(__name__)
 
@@ -113,6 +114,10 @@ def _find_matching_article(title: str, content: str, embedding: list[float]):
             )
             | Q(
                 article__cluster__horizon='long_running',
+                article__cluster__last_updated__gte=long_cutoff,
+            )
+            | Q(
+                article__cluster__status='settled',
                 article__cluster__last_updated__gte=long_cutoff,
             )
         )
@@ -206,7 +211,7 @@ def process_incoming_article(raw_article_id: int) -> None:
             )
             updated: LLMArticle = story_updater.generate(prompt, schema_model=LLMArticle)
 
-            merged_timeline = (
+            merged_timeline = normalize_facts_timeline(
                 [f.model_dump() for f in updated.facts_timeline]
                 if updated.facts_timeline
                 else matched_article.facts_timeline + [f.model_dump() for f in extracted.facts]
@@ -242,7 +247,11 @@ def process_incoming_article(raw_article_id: int) -> None:
                 matched_vector.save(update_fields=['embedding', 'embedding_model'])
 
                 _sync_cluster_entities(matched_article.cluster, f'{updated.title}\n{updated.content}')
-                matched_article.cluster.save(update_fields=['last_updated'])
+                if matched_article.cluster.status == 'settled':
+                    matched_article.cluster.status = 'developing'
+                    matched_article.cluster.save(update_fields=['status', 'last_updated'])
+                else:
+                    matched_article.cluster.save(update_fields=['last_updated'])
 
             _log_event(
                 raw_article,
@@ -257,7 +266,9 @@ def process_incoming_article(raw_article_id: int) -> None:
                 f'Title: {title}\nSource URL: {raw_article.url}\n\n{content}',
                 schema_model=LLMArticle,
             )
-            timeline = [f.model_dump() for f in summary.facts_timeline]
+            timeline = normalize_facts_timeline(
+                [f.model_dump() for f in summary.facts_timeline]
+            )
 
             with transaction.atomic():
                 cluster = StoryCluster.objects.create(title=summary.title)
@@ -299,3 +310,169 @@ def process_incoming_article(raw_article_id: int) -> None:
             detail=str(exc),
         )
         raise
+
+
+def _merge_facts_timelines(facts_a: list, facts_b: list) -> list:
+    """Union atomic facts timelines, infer missing timestamps, and sort chronologically."""
+    return normalize_facts_timeline([*(facts_a or []), *(facts_b or [])])
+
+
+def compact_developing_clusters_core(
+    max_distance: float = 0.28,
+    min_entity_jaccard: float = 0.15,
+    limit: int = 50,
+) -> int:
+    """
+    Merge overlapping developing StoryClusters using primary RawArticle contents
+    (avoiding summary-of-summary data loss) and unioned facts_timeline.
+    """
+    vectors = list(
+        ArticleVector.objects.select_related('article', 'article__cluster')
+        .filter(
+            embedding_model=EMBEDDING_MODEL,
+            article__cluster__status='developing',
+        )
+        .order_by('-article__cluster__last_updated')[:limit]
+    )
+    absorbed_cluster_ids = set()
+    merged_count = 0
+    summarizer = Summarizer()
+
+    for vec_a in vectors:
+        art_a = vec_a.article
+        if art_a.cluster_id in absorbed_cluster_ids:
+            continue
+
+        neighbors = (
+            ArticleVector.objects.select_related('article', 'article__cluster')
+            .filter(
+                embedding_model=EMBEDDING_MODEL,
+                article__cluster__status='developing',
+            )
+            .exclude(article__cluster_id__in=absorbed_cluster_ids | {art_a.cluster_id})
+            .annotate(distance=CosineDistance('embedding', vec_a.embedding))
+            .filter(distance__lte=max_distance)
+            .order_by('distance')[:5]
+        )
+
+        to_absorb = []
+        text_a = f'{art_a.headline}\n{art_a.content}'
+        for vec_b in neighbors:
+            art_b = vec_b.article
+            text_b = f'{art_b.headline}\n{art_b.content}'
+            matched, diag = verify_event_match(
+                text_a, text_b, min_entity_jaccard=min_entity_jaccard
+            )
+            if not matched and diag.get('reason') == 'location_conflict':
+                # Allow cross-angle compaction if entity overlap is strong (e.g. same person/org)
+                ents_a = {e for e, _ in extract_entities(text_a)}
+                ents_b = {e for e, _ in extract_entities(text_b)}
+                union = ents_a | ents_b
+                jaccard = len(ents_a & ents_b) / len(union) if union else 0.0
+                matched = jaccard >= 0.20
+            if matched:
+                to_absorb.append(art_b)
+
+        if not to_absorb:
+            continue
+
+        merged_sources = list(art_a.sources or [])
+        merged_timeline = list(art_a.facts_timeline or [])
+        best_image = art_a.lead_image or {}
+
+        for art_b in to_absorb:
+            merged_sources = list(dict.fromkeys([*merged_sources, *(art_b.sources or [])]))
+            merged_timeline = _merge_facts_timelines(merged_timeline, art_b.facts_timeline)
+            cand_img = art_b.lead_image or {}
+            if cand_img.get('url') and (
+                not best_image.get('url')
+                or (
+                    best_image.get('is_representational')
+                    and not cand_img.get('is_representational')
+                )
+            ):
+                best_image = cand_img
+
+        raw_qs = list(RawArticle.objects.filter(url__in=merged_sources).order_by('fetched_at'))
+        char_budget = max(400, 12000 // max(1, len(raw_qs)))
+        source_blocks = []
+        for raw in raw_qs:
+            sd = raw.source_data or {}
+            raw_text = (raw.get_content() or '')[:char_budget]
+            source_blocks.append(
+                f"Source ({raw.url}) - {sd.get('title', '')}:\n{raw_text}"
+            )
+
+        prompt = (
+            'Synthesize a single comprehensive, accurate article from these primary sources '
+            'and verified atomic facts without dropping numerical details:\n\n'
+            + '\n\n---\n\n'.join(source_blocks)
+            + f'\n\nVerified Atomic Facts:\n{merged_timeline}'
+        )
+        res: LLMArticle = summarizer.generate(prompt, schema_model=LLMArticle)
+        final_timeline = (
+            _merge_facts_timelines(
+                merged_timeline, [f.model_dump() for f in res.facts_timeline]
+            )
+            if res.facts_timeline
+            else merged_timeline
+        )
+
+        with transaction.atomic():
+            art_a.headline = res.title
+            art_a.content = res.content
+            art_a.sources = merged_sources
+            art_a.facts_timeline = final_timeline
+            art_a.topics = _derive_topics(res.keywords, f'{res.title}\n{res.content}')
+            if best_image:
+                art_a.lead_image = best_image
+            art_a.save()
+            SynthesizedArticle.objects.filter(pk=art_a.pk).update(
+                search_vector=SearchVector('headline', 'content')
+            )
+            vec_a.embedding = embed_text(f'{res.title}\n{res.content}')
+            vec_a.save(update_fields=['embedding'])
+            _sync_cluster_entities(art_a.cluster, f'{res.title}\n{res.content}')
+            art_a.cluster.save(update_fields=['last_updated'])
+
+            for art_b in to_absorb:
+                absorbed_cluster_ids.add(art_b.cluster_id)
+                StoryCluster.objects.filter(pk=art_b.cluster_id).update(status='archived')
+                ArticleVector.objects.filter(article=art_b).delete()
+                merged_count += 1
+
+        PipelineEvent.objects.create(
+            stage='cluster',
+            outcome='ok',
+            detail=(
+                f'Compacted {len(to_absorb)} duplicate cluster(s) into '
+                f'Cluster #{art_a.cluster_id} ({len(merged_sources)} sources)'
+            ),
+        )
+
+    return merged_count
+
+
+def settle_stale_developing_clusters(long_running_days: int = 30) -> int:
+    """
+    Transition quiet developing clusters to settled after inactivity:
+    - breaking: inactive > BREAKING_WINDOW_HOURS
+    - long_running: inactive > long_running_days (default 30d)
+    """
+    now = timezone.now()
+    breaking_hours = int(get_runtime_config('BREAKING_WINDOW_HOURS', BREAKING_WINDOW_HOURS))
+    breaking_cutoff = now - timedelta(hours=breaking_hours)
+    long_cutoff = now - timedelta(days=long_running_days)
+
+    settled_count = StoryCluster.objects.filter(status='developing').filter(
+        Q(horizon='breaking', last_updated__lt=breaking_cutoff)
+        | Q(horizon='long_running', last_updated__lt=long_cutoff)
+    ).update(status='settled')
+
+    if settled_count:
+        PipelineEvent.objects.create(
+            stage='cluster',
+            outcome='ok',
+            detail=f'Auto-settled {settled_count} inactive developing cluster(s)',
+        )
+    return settled_count

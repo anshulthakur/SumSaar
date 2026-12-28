@@ -41,7 +41,29 @@ export default function OpsWorkbenchTab({
 
   return (
     <>
-      <div className="d-flex justify-content-end mb-2">
+      <div className="d-flex justify-content-between align-items-center mb-2">
+        <Button
+          size="sm"
+          variant="outline-primary"
+          disabled={!apiConnected}
+          onClick={() =>
+            setConfirmAction({
+              title: 'Compact Duplicate Clusters',
+              body: 'Scan developing clusters for semantic overlaps, re-synthesize from primary RawArticles, and archive absorbed duplicates?',
+              variant: 'primary',
+              confirmLabel: 'Compact Clusters',
+              onConfirm: () => {
+                api
+                  .compactClusters()
+                  .then(() => notify('Queued developing cluster compaction on LLM worker'))
+                  .catch(() => notify('Failed to queue cluster compaction'));
+              },
+            })
+          }
+        >
+          <i className="bi bi-arrows-collapse me-1" />
+          Compact Clusters
+        </Button>
         <ButtonGroup size="sm">
           <Button
             variant={workbenchView === 'graph' ? 'primary' : 'outline-secondary'}

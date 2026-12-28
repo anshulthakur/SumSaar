@@ -37,8 +37,8 @@ EMBEDDING_MODEL = os.getenv('EMBEDDING_MODEL', 'BAAI/bge-small-en-v1.5')
 EMBEDDING_DIM = int(os.getenv('EMBEDDING_DIM', '384'))
 RERANKER_MODEL = os.getenv('RERANKER_MODEL', 'BAAI/bge-reranker-base')
 SIMILARITY_DISTANCE_THRESHOLD = float(
-    os.getenv('SIMILARITY_DISTANCE_THRESHOLD', '0.20')
-)  # Cosine similarity >= 0.80
+    os.getenv('SIMILARITY_DISTANCE_THRESHOLD', '0.28')
+)  # Cosine similarity >= 0.72
 
 # Tiered Search Windows & Cold Archival
 BREAKING_WINDOW_HOURS = int(os.getenv('BREAKING_WINDOW_HOURS', '72'))

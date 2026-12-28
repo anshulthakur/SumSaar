@@ -81,18 +81,19 @@ def verify_event_match(
     ents_in = extract_entities(incoming_text)
     ents_cand = extract_entities(candidate_text)
 
+    all_in = {e for e, _ in ents_in}
+    all_cand = {e for e, _ in ents_cand}
+    entity_jaccard = _jaccard(all_in, all_cand)
+
     locs_in = {e for e, lbl in ents_in if lbl in LOCATION_LABELS}
     locs_cand = {e for e, lbl in ents_cand if lbl in LOCATION_LABELS}
-    if locs_in and locs_cand and not (locs_in & locs_cand):
+    if locs_in and locs_cand and not (locs_in & locs_cand) and entity_jaccard < 0.20:
         return False, {
             'reason': 'location_conflict',
             'locs_in': sorted(locs_in),
             'locs_cand': sorted(locs_cand),
+            'entity_jaccard': round(entity_jaccard, 4),
         }
-
-    all_in = {e for e, _ in ents_in}
-    all_cand = {e for e, _ in ents_cand}
-    entity_jaccard = _jaccard(all_in, all_cand)
 
     reranker = get_reranker()
     rerank_score = float(

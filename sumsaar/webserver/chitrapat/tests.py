@@ -22,14 +22,19 @@ from chitrapat.models import (
     StoryCluster,
     SynthesizedArticle,
 )
-from chitrapat.tasks import archive_expired_raw_articles, resynthesize_developing_clusters
+from chitrapat.tasks import (
+    archive_expired_raw_articles,
+    compact_developing_clusters,
+    resynthesize_developing_clusters,
+)
 from sumsaar.ingestion.images import extract_lead_image
 from sumsaar.ingestion.storage import LocalCompressedStorage
 from sumsaar.llm import FactExtractorOutput, FactItem, LLM, LLMArticle
 from sumsaar.nlp.verifier import verify_event_match
-from sumsaar.pipeline import process_incoming_article
+from sumsaar.pipeline import process_incoming_article, settle_stale_developing_clusters
 from sumsaar.rss import ingest_source, parse_date_utc
 from sumsaar.search import hybrid_search
+from sumsaar.timeline import normalize_facts_timeline
 
 
 class ModelAndStorageTests(TestCase):
@@ -159,6 +164,29 @@ class APIEndpointTests(TestCase):
         self.assertEqual(res_topic.status_code, status.HTTP_200_OK)
         self.assertEqual(res_topic.data['count'], 1)
         self.assertEqual(res_topic.data['results'][0]['id'], a2.id)
+
+        res_sources = self.client.get('/api/articles/?sort=sources')
+        self.assertEqual(res_sources.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_sources.data['results'][0]['id'], self.article.id)
+
+        # wire_mode filter + related_stories
+        a2.sources = ['https://example.com/s1', 'https://example.com/s2']
+        a2.save(update_fields=['sources'])
+        self.assertEqual(self.client.get('/api/articles/?wire_mode=multi').data['results'][0]['id'], a2.id)
+        self.assertEqual(self.client.get('/api/articles/?wire_mode=wires').data['results'][0]['id'], self.article.id)
+
+        vec = [0.05] * 384
+        ArticleVector.objects.update_or_create(
+            article=self.article,
+            defaults={'embedding': vec, 'embedding_model': 'BAAI/bge-small-en-v1.5'},
+        )
+        ArticleVector.objects.update_or_create(
+            article=a2,
+            defaults={'embedding': vec, 'embedding_model': 'BAAI/bge-small-en-v1.5'},
+        )
+        res_rel = self.client.get(f'/api/articles/{self.article.id}/')
+        self.assertEqual(len(res_rel.data['related_stories']), 1)
+        self.assertEqual(res_rel.data['related_stories'][0]['id'], a2.id)
 
         res_detail = self.client.get(f'/api/articles/{self.article.id}/')
         self.assertEqual(res_detail.status_code, status.HTTP_200_OK)
@@ -311,11 +339,24 @@ class APIEndpointTests(TestCase):
 
         res_prefs = self.client.put(
             '/api/preferences/',
-            {'followed_topics': ['AI & Tech'], 'excluded_topics': ['Sports']},
+            {
+                'followed_topics': ['AI & Tech'],
+                'excluded_topics': ['Sports'],
+                'ui_preferences': {'page_size': 24, 'theme': 'dark'},
+            },
             format='json',
         )
         self.assertEqual(res_prefs.status_code, status.HTTP_200_OK)
         self.assertEqual(res_prefs.data['followed_topics'], ['AI & Tech'])
+        self.assertEqual(res_prefs.data['page_size'], 24)
+        self.assertEqual(res_prefs.data['ui_preferences']['theme'], 'dark')
+
+        res_bad = self.client.put(
+            '/api/preferences/',
+            {'ui_preferences': {'unknown_knob': True}},
+            format='json',
+        )
+        self.assertEqual(res_bad.status_code, status.HTTP_400_BAD_REQUEST)
 
         res_like = self.client.post(
             f'/api/articles/{self.article.id}/interact/',
@@ -324,6 +365,20 @@ class APIEndpointTests(TestCase):
         )
         self.assertEqual(res_like.status_code, status.HTTP_200_OK)
         self.assertTrue(res_like.data['active'])
+
+        res_follow = self.client.post(
+            f'/api/articles/{self.article.id}/interact/',
+            {'interaction_type': 'follow'},
+            format='json',
+        )
+        self.assertEqual(res_follow.status_code, status.HTTP_200_OK)
+        self.assertTrue(res_follow.data['active'])
+
+        res_list = self.client.get('/api/articles/')
+        item = res_list.data['results'][0]
+        self.assertEqual(item['likes_count'], 1)
+        self.assertTrue(item['liked'])
+        self.assertTrue(item['followed'])
 
 
 class PipelineAndSearchIntegrationTests(TestCase):
@@ -514,6 +569,136 @@ class PipelineAndSearchIntegrationTests(TestCase):
             self.assertEqual(resynthesize_developing_clusters(), 2)
         a2.refresh_from_db()
         self.assertEqual(a2.headline, 'Sweep Title')
+
+    def test_compact_developing_clusters_uses_raw_articles_and_archives_duplicate(self):
+        RawArticle.objects.create(
+            url='https://example.com/hasina-1',
+            source_type='rss',
+            source_data={'title': 'Hasina Border Update', 'content': 'Primary raw detail one.'},
+        )
+        RawArticle.objects.create(
+            url='https://example.com/hasina-2',
+            source_type='rss',
+            source_data={'title': 'Hasina Flight Plan', 'content': 'Primary raw detail two.'},
+        )
+        c1 = StoryCluster.objects.create(title='Hasina 1', status='developing')
+        c2 = StoryCluster.objects.create(title='Hasina 2', status='developing')
+        a1 = SynthesizedArticle.objects.create(
+            cluster=c1,
+            headline='Hasina Border Update',
+            content='Summary 1',
+            sources=['https://example.com/hasina-1'],
+            facts_timeline=[{'entity': 'Hasina', 'value': 'Border update'}],
+        )
+        a2 = SynthesizedArticle.objects.create(
+            cluster=c2,
+            headline='Hasina Flight Plan',
+            content='Summary 2',
+            sources=['https://example.com/hasina-2'],
+            facts_timeline=[{'entity': 'Awami League', 'value': 'Booked flights'}],
+        )
+        vec = [0.04] * 384
+        ArticleVector.objects.create(article=a1, embedding=vec, embedding_model='BAAI/bge-small-en-v1.5')
+        ArticleVector.objects.create(article=a2, embedding=vec, embedding_model='BAAI/bge-small-en-v1.5')
+
+        captured_prompts = []
+
+        def fake_generate(prompt, schema_model=None):
+            captured_prompts.append(prompt)
+            return LLMArticle(
+                title='Compacted Hasina Return Story',
+                content='Merged primary synthesis.',
+                keywords=['Bangladesh', 'Sheikh Hasina'],
+            )
+
+        with (
+            patch('sumsaar.pipeline.verify_event_match', return_value=(True, {'rerank_score': 0.8})),
+            patch('sumsaar.pipeline.Summarizer.generate', side_effect=fake_generate),
+            patch('sumsaar.pipeline.embed_text', return_value=vec),
+            patch('sumsaar.pipeline.extract_entities', return_value=[('bangladesh', 'GPE')]),
+        ):
+            merged = compact_developing_clusters(max_distance=0.28)
+
+        self.assertEqual(merged, 1)
+        self.assertIn('Primary raw detail one.', captured_prompts[0])
+        self.assertIn('Primary raw detail two.', captured_prompts[0])
+        c1.refresh_from_db()
+        c2.refresh_from_db()
+        archived = [c for c in (c1, c2) if c.status == 'archived']
+        kept = [c for c in (c1, c2) if c.status == 'developing']
+        self.assertEqual(len(archived), 1)
+        self.assertEqual(len(kept), 1)
+        kept_art = kept[0].articles.first()
+        self.assertEqual(len(kept_art.sources), 2)
+        self.assertEqual(ArticleVector.objects.filter(article__cluster=archived[0]).count(), 0)
+
+    def test_normalize_facts_timeline_sorts_chronologically_and_drops_meta_dates(self):
+        raw_facts = [
+            {'entity': 'Article Publication Date', 'value': 'December 23, 2026', 'timestamp': ''},
+            {'entity': 'Expected Return', 'value': 'Move to Kolkata on December 26, 2026', 'timestamp': ''},
+            {'entity': 'Fled Bangladesh', 'value': 'August 2024', 'timestamp': ''},
+            {'entity': 'July Uprising', 'value': 'Crackdown on protesters during July 2024', 'timestamp': ''},
+            {'entity': 'Tribunal Sentence', 'value': 'Death sentence in absentia in November 2025', 'timestamp': ''},
+        ]
+        norm = normalize_facts_timeline(raw_facts)
+        entities = [f['entity'] for f in norm]
+        self.assertNotIn('Article Publication Date', entities)
+        self.assertEqual(
+            entities,
+            ['July Uprising', 'Fled Bangladesh', 'Tribunal Sentence', 'Expected Return'],
+        )
+        self.assertEqual(norm[0]['timestamp'], 'July 2024')
+        self.assertEqual(norm[1]['value'], 'Fled Bangladesh')
+
+    def test_settle_stale_developing_clusters_and_reopen_on_merge(self):
+        stale_breaking = StoryCluster.objects.create(title='Old Breaking', status='developing', horizon='breaking')
+        fresh_breaking = StoryCluster.objects.create(title='Fresh Breaking', status='developing', horizon='breaking')
+        active_long = StoryCluster.objects.create(title='Ongoing Trade Deal', status='developing', horizon='long_running')
+
+        StoryCluster.objects.filter(pk=stale_breaking.pk).update(
+            last_updated=timezone.now() - timedelta(hours=100)
+        )
+        StoryCluster.objects.filter(pk=active_long.pk).update(
+            last_updated=timezone.now() - timedelta(days=10)
+        )
+
+        settled = settle_stale_developing_clusters()
+        self.assertEqual(settled, 1)
+        stale_breaking.refresh_from_db()
+        fresh_breaking.refresh_from_db()
+        active_long.refresh_from_db()
+        self.assertEqual(stale_breaking.status, 'settled')
+        self.assertEqual(fresh_breaking.status, 'developing')
+        self.assertEqual(active_long.status, 'developing')
+
+        # Merging a new update into a settled cluster re-opens it to developing
+        art = SynthesizedArticle.objects.create(
+            cluster=stale_breaking,
+            headline='Old Breaking',
+            content='Initial story',
+            sources=['https://example.com/1'],
+        )
+        vec = [0.07] * 384
+        ArticleVector.objects.create(article=art, embedding=vec, embedding_model='BAAI/bge-small-en-v1.5')
+        raw = RawArticle.objects.create(
+            url='https://example.com/follow-up',
+            source_type='rss',
+            source_data={'title': 'New Development', 'content': 'New development arrived.'},
+        )
+        with (
+            patch('sumsaar.pipeline.embed_text', return_value=vec),
+            patch('sumsaar.pipeline.verify_event_match', return_value=(True, {'rerank_score': 0.9})),
+            patch('sumsaar.pipeline.extract_entities', return_value=[('dhaka', 'GPE')]),
+            patch('sumsaar.pipeline.FactExtractor.generate', return_value=FactExtractorOutput(facts=[])),
+            patch(
+                'sumsaar.pipeline.StoryUpdater.generate',
+                return_value=LLMArticle(title='Reopened Story', content='Updated content'),
+            ),
+        ):
+            process_incoming_article(raw.id)
+
+        stale_breaking.refresh_from_db()
+        self.assertEqual(stale_breaking.status, 'developing')
 
     def test_management_commands_seed_datasources_and_reembed_vectors(self):
         with tempfile.TemporaryDirectory() as tmpdir:

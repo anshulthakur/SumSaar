@@ -3,6 +3,7 @@ import {
   Badge,
   Button,
   Container,
+  Dropdown,
   Form,
   InputGroup,
   Nav,
@@ -24,8 +25,10 @@ export default function NavbarBar({
   user = null,
   onOpenLogin,
   onLogout,
+  onLogoClick,
 }) {
   const [showMobileMenu, setShowMobileMenu] = useState(false);
+  const isSignedIn = Boolean(user && (user.authenticated || user.username));
 
   const handleModeSwitch = (mode) => {
     setActiveMode(mode);
@@ -36,10 +39,15 @@ export default function NavbarBar({
     <Navbar expand="lg" sticky="top" className="sumsaar-navbar py-2">
       <Container fluid="xl">
         <Navbar.Brand
-          href="#top"
+          href="/"
           onClick={(e) => {
             e.preventDefault();
-            handleModeSwitch('reader');
+            if (onLogoClick) {
+              onLogoClick();
+              setShowMobileMenu(false);
+            } else {
+              handleModeSwitch('reader');
+            }
           }}
           className="fw-bold d-flex align-items-center gap-2"
           style={{ color: 'var(--text-color)' }}
@@ -163,16 +171,44 @@ export default function NavbarBar({
                 <span>{theme === 'dark' ? 'Light' : 'Dark'}</span>
               </Button>
               {apiConnected &&
-                (user?.authenticated ? (
-                  <Button
-                    variant="outline-secondary"
-                    size="sm"
-                    onClick={onLogout}
-                    title={`Signed in as ${user.username}`}
-                  >
-                    <i className="bi bi-person-check me-1" />
-                    {user.username}
-                  </Button>
+                (isSignedIn ? (
+                  <Dropdown align="end">
+                    <Dropdown.Toggle
+                      variant="outline-primary"
+                      size="sm"
+                      id="user-profile-menu"
+                      className="d-inline-flex align-items-center gap-1"
+                    >
+                      <i className="bi bi-person-circle" />
+                      <span>{user.username}</span>
+                    </Dropdown.Toggle>
+                    <Dropdown.Menu>
+                      <Dropdown.Item onClick={() => handleModeSwitch('profile')}>
+                        <i className="bi bi-person-gear me-2" />
+                        Profile &amp; Topics
+                      </Dropdown.Item>
+                      <Dropdown.Item
+                        onClick={() => {
+                          onOpenPrefs();
+                          setShowMobileMenu(false);
+                        }}
+                      >
+                        <i className="bi bi-sliders me-2" />
+                        Quick Preferences
+                      </Dropdown.Item>
+                      <Dropdown.Divider />
+                      <Dropdown.Item
+                        className="text-danger"
+                        onClick={() => {
+                          onLogout();
+                          setShowMobileMenu(false);
+                        }}
+                      >
+                        <i className="bi bi-box-arrow-right me-2" />
+                        Sign Out
+                      </Dropdown.Item>
+                    </Dropdown.Menu>
+                  </Dropdown>
                 ) : (
                   <Button variant="outline-primary" size="sm" onClick={onOpenLogin}>
                     <i className="bi bi-box-arrow-in-right me-1" />

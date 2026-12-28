@@ -1,6 +1,42 @@
+from django.db.models import Count
+from pgvector.django import CosineDistance
 from rest_framework import serializers
 
-from chitrapat.models import RawArticle, SynthesizedArticle
+from chitrapat.models import ArticleVector, RawArticle, SynthesizedArticle, UserInteraction
+from sumsaar.settings import EMBEDDING_MODEL
+from sumsaar.timeline import normalize_facts_timeline
+
+
+def build_user_interaction_map(article_ids: list, user) -> dict:
+    """Bulk-load likes_count and per-user liked/bookmarked/followed flags for articles."""
+    if not article_ids:
+        return {}
+    likes_map = {
+        row['article_id']: row['total']
+        for row in UserInteraction.objects.filter(
+            article_id__in=article_ids, interaction_type='like'
+        )
+        .values('article_id')
+        .annotate(total=Count('id'))
+    }
+    user_flags = {}
+    if user and getattr(user, 'is_authenticated', False):
+        for aid, itype in UserInteraction.objects.filter(
+            user=user,
+            article_id__in=article_ids,
+            interaction_type__in=['like', 'bookmark', 'follow'],
+        ).values_list('article_id', 'interaction_type'):
+            user_flags.setdefault(aid, set()).add(itype)
+
+    return {
+        aid: {
+            'likes_count': likes_map.get(aid, 0),
+            'liked': 'like' in user_flags.get(aid, set()),
+            'bookmarked': 'bookmark' in user_flags.get(aid, set()),
+            'followed': 'follow' in user_flags.get(aid, set()),
+        }
+        for aid in article_ids
+    }
 
 
 class SynthesizedArticleListSerializer(serializers.ModelSerializer):
@@ -10,6 +46,10 @@ class SynthesizedArticleListSerializer(serializers.ModelSerializer):
     horizon = serializers.CharField(source='cluster.horizon', read_only=True)
     topics = serializers.SerializerMethodField()
     source_details = serializers.SerializerMethodField()
+    likes_count = serializers.SerializerMethodField()
+    liked = serializers.SerializerMethodField()
+    bookmarked = serializers.SerializerMethodField()
+    followed = serializers.SerializerMethodField()
 
     class Meta:
         model = SynthesizedArticle
@@ -25,8 +65,34 @@ class SynthesizedArticleListSerializer(serializers.ModelSerializer):
             'sources',
             'source_details',
             'facts_timeline',
+            'likes_count',
+            'liked',
+            'bookmarked',
+            'followed',
             'updated_at',
         ]
+
+    def _get_interaction(self, obj):
+        imap = self.context.get('interaction_map')
+        if imap is not None and obj.id in imap:
+            return imap[obj.id]
+        req = self.context.get('request')
+        user = getattr(req, 'user', None) if req else None
+        return build_user_interaction_map([obj.id], user).get(
+            obj.id, {'likes_count': 0, 'liked': False, 'bookmarked': False, 'followed': False}
+        )
+
+    def get_likes_count(self, obj):
+        return self._get_interaction(obj)['likes_count']
+
+    def get_liked(self, obj):
+        return self._get_interaction(obj)['liked']
+
+    def get_bookmarked(self, obj):
+        return self._get_interaction(obj)['bookmarked']
+
+    def get_followed(self, obj):
+        return self._get_interaction(obj)['followed']
 
     def get_topics(self, obj):
         if obj.topics:
@@ -103,12 +169,50 @@ class SynthesizedArticleDetailSerializer(SynthesizedArticleListSerializer):
     """Serializer for full synthesized article detail."""
 
     cluster_entities = serializers.SerializerMethodField()
+    facts_timeline = serializers.SerializerMethodField()
+    related_stories = serializers.SerializerMethodField()
 
     class Meta(SynthesizedArticleListSerializer.Meta):
-        fields = SynthesizedArticleListSerializer.Meta.fields + ['created_at', 'cluster_entities']
+        fields = SynthesizedArticleListSerializer.Meta.fields + [
+            'created_at',
+            'cluster_entities',
+            'related_stories',
+        ]
 
     def get_cluster_entities(self, obj):
         return list(obj.cluster.entities.values_list('entity', flat=True))
+
+    def get_facts_timeline(self, obj):
+        return normalize_facts_timeline(obj.facts_timeline or [])
+
+    def get_related_stories(self, obj):
+        vec = ArticleVector.objects.filter(
+            article=obj, embedding_model=EMBEDDING_MODEL
+        ).first()
+        if not vec:
+            return []
+        neighbors = (
+            ArticleVector.objects.select_related('article', 'article__cluster')
+            .filter(
+                embedding_model=EMBEDDING_MODEL,
+                article__cluster__status__in=['developing', 'settled'],
+            )
+            .exclude(article_id=obj.id)
+            .annotate(distance=CosineDistance('embedding', vec.embedding))
+            .filter(distance__lte=0.32)
+            .order_by('distance')[:4]
+        )
+        return [
+            {
+                'id': n.article_id,
+                'cluster_id': n.article.cluster_id,
+                'headline': n.article.headline,
+                'status': n.article.cluster.status,
+                'source_count': len(n.article.sources or []),
+                'similarity': round(max(0.0, 1.0 - float(n.distance)), 3),
+            }
+            for n in neighbors
+        ]
 
 
 class RawArticleListSerializer(serializers.ModelSerializer):

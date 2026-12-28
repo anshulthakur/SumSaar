@@ -48,6 +48,7 @@ function toQuery(params = {}) {
 export const api = {
   health: () => request('/health/'),
   getArticles: (params) => request(`/articles/${toQuery(params)}`),
+  getArticle: (id) => request(`/articles/${id}/`),
   searchArticles: (q) => request(`/search/?q=${encodeURIComponent(q)}`),
   getRawArticles: (params) => request(`/raw-articles/${toQuery(params)}`),
   getRawArticle: (id) => request(`/raw-articles/${id}/`),
@@ -71,6 +72,7 @@ export const api = {
     request('/config/', { method: 'POST', body: JSON.stringify(payload) }),
   clusterAction: (clusterId, action) =>
     request(`/clusters/${clusterId}/${action}/`, { method: 'POST' }),
+  compactClusters: () => request('/clusters/compact/', { method: 'POST' }),
   clusterItemOp: (clusterId, rawArticleId, operation) =>
     request(`/clusters/${clusterId}/items/`, {
       method: 'POST',

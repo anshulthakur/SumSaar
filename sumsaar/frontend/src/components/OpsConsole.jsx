@@ -53,7 +53,7 @@ export default function OpsConsole({
   ]);
 
   const [knobs, setKnobs] = useState({
-    similarityThreshold: 0.80,
+    similarityThreshold: 0.72,
     searchWindowHours: 48,
     retentionDays: 7,
     topTopicsCount: 12,

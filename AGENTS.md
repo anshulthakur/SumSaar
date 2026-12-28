@@ -33,6 +33,7 @@
 * Leverage class-based views, serializers, decorators, dependency injection and middlewares as much as possible instead of repeating code blocks.
 * For python, put imports on the top of the file instead of importing at the place of first use.
 * Prefer splitting the module into smaller files instead of a large monolithic file with separation of concerns.
+* **Schema & Preferences Modeling:** Keep core consumption, analytics, and relational fields (e.g., `followed_topics`, `excluded_topics`, `interest_vector`, foreign keys, indexed columns) as dedicated model fields/tables. Consolidate pure UI/display knobs (e.g., `page_size`, `default_sort`, `theme`, `topic_rank_mode`) into a single `JSONField` (`ui_preferences`) validated on write with a strict Pydantic schema (`extra='forbid'`) and merged with defaults on read rather than adding a new DB column per UI setting.
 
 ### Frontend
 * Frontend uses React framework, and Bootstrap 5 for styling. Use Bootstrap react components extensively instead of relying on hard coding CSS classes.

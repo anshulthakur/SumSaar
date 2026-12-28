@@ -15,14 +15,29 @@ export default function ReaderFeed({
   searchQuery,
   followedTopics,
   excludedTopics,
+  onToggleFollowTopic,
+  onToggleExcludeTopic,
   onSelectStory,
   onToggleLike,
   onToggleBookmark,
   onToggleFollowStory,
+  pageSize: controlledPageSize,
+  setPageSize: setControlledPageSize,
+  sortOrder: controlledSortOrder,
+  setSortOrder: setControlledSortOrder,
+  wireMode: controlledWireMode,
+  setWireMode: setControlledWireMode,
 }) {
   const [currentPage, setCurrentPage] = useState(1);
-  const [pageSize, setPageSize] = useState(4);
-  const [sortOrder, setSortOrder] = useState('last_modified');
+  const [localPageSize, setLocalPageSize] = useState(8);
+  const pageSize = controlledPageSize ?? localPageSize;
+  const setPageSize = setControlledPageSize ?? setLocalPageSize;
+  const [localSortOrder, setLocalSortOrder] = useState('last_modified');
+  const sortOrder = controlledSortOrder ?? localSortOrder;
+  const setSortOrder = setControlledSortOrder ?? setLocalSortOrder;
+  const [localWireMode, setLocalWireMode] = useState('all');
+  const wireMode = controlledWireMode ?? localWireMode;
+  const setWireMode = setControlledWireMode ?? setLocalWireMode;
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
   const [topicSearch, setTopicSearch] = useState('');
@@ -72,6 +87,8 @@ export default function ReaderFeed({
       if (excludedTopics.some((t) => s.topics.includes(t))) return false;
       if (selectedTopic !== 'All' && !s.topics.includes(selectedTopic)) return false;
       if (statusFilter !== 'all' && s.status !== statusFilter) return false;
+      if (wireMode === 'multi' && (s.sources?.length || 0) < 2) return false;
+      if (wireMode === 'wires' && (s.sources?.length || 0) !== 1) return false;
       if (feedMode === 'following' && !s.following && !s.topics.some((t) => followedTopics.includes(t))) {
         return false;
       }
@@ -102,11 +119,152 @@ export default function ReaderFeed({
     setCurrentPage(1);
   }, [selectedTopic, statusFilter, feedMode, searchQuery, pageSize, sortOrder, dateFrom, dateTo]);
 
+  const showTopicalSections =
+    feedMode === 'following' && !searchQuery.trim() && selectedTopic === 'All';
+
+  const followedPostStories = showTopicalSections
+    ? filtered.filter((s) => s.following).slice(0, 4)
+    : [];
+
+  const topicalSections = showTopicalSections
+    ? followedTopics.map((topic) => {
+        const qTopic = topic.toLowerCase();
+        return {
+          topic,
+          items: filtered
+            .filter(
+              (s) =>
+                (s.topics || []).some((t) => t.toLowerCase().includes(qTopic)) ||
+                (s.headline || '').toLowerCase().includes(qTopic)
+            )
+            .slice(0, 4),
+        };
+      })
+    : [];
+
+  const renderStoryCard = (story) => (
+    <Col xs={12} lg={6} key={story.id}>
+      <Card className="sumsaar-card h-100 rounded-3 overflow-hidden">
+        {story.lead_image && (
+          <div className="position-relative sumsaar-clickable" onClick={() => onSelectStory(story)}>
+            <img
+              src={story.lead_image.url}
+              alt={story.lead_image.caption}
+              className="w-100 d-block"
+              style={{ height: '180px', objectFit: 'cover' }}
+            />
+            {story.lead_image.is_representational && (
+              <Badge
+                bg="dark"
+                className="position-absolute bottom-0 end-0 m-2 opacity-75"
+                style={{ fontSize: '0.68rem' }}
+              >
+                Representational · {story.lead_image.credit}
+              </Badge>
+            )}
+          </div>
+        )}
+        <Card.Body className="d-flex flex-column">
+          <div className="d-flex justify-content-between align-items-center gap-2 mb-2">
+            <div className="d-flex flex-wrap gap-1">
+              <Badge
+                bg={story.status === 'developing' ? 'warning' : 'success'}
+                text={story.status === 'developing' ? 'dark' : undefined}
+                className="text-uppercase"
+                style={{ fontSize: '0.68rem' }}
+              >
+                {story.status}
+              </Badge>
+              {story.topics.map((t) => (
+                <Badge
+                  key={t}
+                  bg="secondary"
+                  className="fw-normal"
+                  style={{ fontSize: '0.7rem' }}
+                >
+                  {t}
+                </Badge>
+              ))}
+            </div>
+            <span className="small sumsaar-muted text-nowrap">{story.updated_at}</span>
+          </div>
+
+          <Card.Title
+            className="h5 fw-bold sumsaar-clickable mb-2"
+            onClick={() => onSelectStory(story)}
+          >
+            {story.headline}
+          </Card.Title>
+
+          <Card.Text className="sumsaar-muted small flex-grow-1 mb-3">
+            {story.summary}
+          </Card.Text>
+
+          <div
+            className="d-flex flex-wrap justify-content-between align-items-center gap-2 pt-2 border-top"
+            style={{ borderColor: 'var(--panel-border)' }}
+          >
+            <div className="d-flex align-items-center gap-3 small sumsaar-muted">
+              <span>
+                <i className="bi bi-diagram-3 me-1" />
+                {story.sources.length} sources
+              </span>
+              <span>
+                <i className="bi bi-clock me-1" />
+                {story.read_time}
+              </span>
+              {searchQuery.trim() && (
+                <span>
+                  RRF: <strong>{story.rrf_score}</strong>
+                </span>
+              )}
+            </div>
+
+            <div className="d-flex align-items-center gap-1">
+              <Button
+                variant={story.liked ? 'primary' : 'outline-secondary'}
+                size="sm"
+                onClick={() => onToggleLike(story.id)}
+                title="Like story"
+              >
+                <i className="bi bi-hand-thumbs-up me-1" />
+                {story.likes}
+              </Button>
+              <Button
+                variant={story.bookmarked ? 'primary' : 'outline-secondary'}
+                size="sm"
+                onClick={() => onToggleBookmark(story.id)}
+                title="Bookmark"
+              >
+                <i className={story.bookmarked ? 'bi bi-bookmark-fill' : 'bi bi-bookmark'} />
+              </Button>
+              <Button
+                variant={story.following ? 'info' : 'outline-secondary'}
+                size="sm"
+                onClick={() => onToggleFollowStory(story.id)}
+                title="Follow developing story"
+              >
+                <i className={story.following ? 'bi bi-bell-fill' : 'bi bi-bell'} />
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={() => onSelectStory(story)}
+              >
+                Read
+              </Button>
+            </div>
+          </div>
+        </Card.Body>
+      </Card>
+    </Col>
+  );
+
   return (
     <div>
       <Row className="align-items-center g-2 mb-3">
-        <Col xs={12} md="auto">
-          <ButtonGroup size="sm" className="w-100 w-md-auto">
+        <Col xs={12} md="auto" className="d-flex flex-wrap gap-2">
+          <ButtonGroup size="sm">
             <Button
               variant={feedMode === 'all' ? 'primary' : 'outline-secondary'}
               onClick={() => setFeedMode('all')}
@@ -118,6 +276,26 @@ export default function ReaderFeed({
               onClick={() => setFeedMode('following')}
             >
               For You
+            </Button>
+          </ButtonGroup>
+          <ButtonGroup size="sm" aria-label="Wire mode filter">
+            <Button
+              variant={wireMode === 'all' ? 'secondary' : 'outline-secondary'}
+              onClick={() => setWireMode('all')}
+            >
+              All
+            </Button>
+            <Button
+              variant={wireMode === 'multi' ? 'secondary' : 'outline-secondary'}
+              onClick={() => setWireMode('multi')}
+            >
+              Developing (2+)
+            </Button>
+            <Button
+              variant={wireMode === 'wires' ? 'secondary' : 'outline-secondary'}
+              onClick={() => setWireMode('wires')}
+            >
+              Fresh Wires (1)
             </Button>
           </ButtonGroup>
         </Col>
@@ -195,6 +373,36 @@ export default function ReaderFeed({
             +{rankedTopics.length - visibleTopics.length} more
           </span>
         )}
+        {selectedTopic !== 'All' && onToggleFollowTopic && (
+          <div className="d-flex align-items-center gap-1">
+            <Button
+              size="sm"
+              variant={followedTopics.includes(selectedTopic) ? 'success' : 'outline-success'}
+              className="rounded-pill px-2"
+              onClick={() => onToggleFollowTopic(selectedTopic)}
+            >
+              <i
+                className={`bi ${
+                  followedTopics.includes(selectedTopic) ? 'bi-check2' : 'bi-plus'
+                } me-1`}
+              />
+              {followedTopics.includes(selectedTopic)
+                ? `Following ${selectedTopic}`
+                : `Follow ${selectedTopic}`}
+            </Button>
+            {onToggleExcludeTopic && (
+              <Button
+                size="sm"
+                variant={excludedTopics.includes(selectedTopic) ? 'danger' : 'outline-secondary'}
+                className="rounded-pill px-2"
+                onClick={() => onToggleExcludeTopic(selectedTopic)}
+                title={`Mute ${selectedTopic}`}
+              >
+                <i className="bi bi-eye-slash" />
+              </Button>
+            )}
+          </div>
+        )}
         <div className="d-flex align-items-center gap-1 ms-auto">
           <Form.Control
             size="sm"
@@ -231,137 +439,73 @@ export default function ReaderFeed({
         </div>
       )}
 
-      {paginated.length === 0 ? (
+      {showTopicalSections ? (
+        <div className="d-flex flex-column gap-4">
+          {followedPostStories.length > 0 && (
+            <section>
+              <div className="d-flex justify-content-between align-items-center mb-2">
+                <h3 className="h5 fw-bold mb-0">
+                  <i className="bi bi-bell-fill me-2 text-info" />
+                  Followed Developing Stories
+                </h3>
+                <Badge bg="secondary">{followedPostStories.length}</Badge>
+              </div>
+              <Row className="g-3">{followedPostStories.map(renderStoryCard)}</Row>
+            </section>
+          )}
+
+          {topicalSections.length === 0 && followedPostStories.length === 0 ? (
+            <Card className="sumsaar-surface text-center p-4">
+              <Card.Body>
+                <div className="fw-semibold">No followed topics or stories yet</div>
+                <div className="small sumsaar-muted mt-1">
+                  Follow any topic from the topic bar above or in your Profile page.
+                </div>
+              </Card.Body>
+            </Card>
+          ) : (
+            topicalSections.map((sec) => (
+              <section key={sec.topic}>
+                <div className="d-flex justify-content-between align-items-center mb-2">
+                  <h3 className="h5 fw-bold mb-0">
+                    <i className="bi bi-bookmark-star me-2 text-primary" />
+                    {sec.topic}
+                  </h3>
+                  <Button
+                    size="sm"
+                    variant="outline-primary"
+                    onClick={() => {
+                      setFeedMode('all');
+                      setSelectedTopic(sec.topic);
+                    }}
+                  >
+                    View all {sec.topic} →
+                  </Button>
+                </div>
+                {sec.items.length === 0 ? (
+                  <div className="sumsaar-subpanel rounded-3 p-3 small sumsaar-muted">
+                    No stories currently tagged with &ldquo;{sec.topic}&rdquo;.
+                  </div>
+                ) : (
+                  <Row className="g-3">{sec.items.map(renderStoryCard)}</Row>
+                )}
+              </section>
+            ))
+          )}
+        </div>
+      ) : paginated.length === 0 ? (
         <Card className="sumsaar-surface text-center p-5">
           <Card.Body>
             <i className="bi bi-inbox fs-2 sumsaar-muted d-block mb-2" />
             <div className="fw-semibold">No stories match the current filters</div>
             <div className="small sumsaar-muted mt-1">
-              Try clearing your search query or adjusting excluded topics in Preferences.
+              Try clearing your search query or adjusting followed/excluded topics in Profile.
             </div>
           </Card.Body>
         </Card>
       ) : (
         <>
-          <Row className="g-3">
-            {paginated.map((story) => (
-              <Col xs={12} lg={6} key={story.id}>
-                <Card className="sumsaar-card h-100 rounded-3 overflow-hidden">
-                  {story.lead_image && (
-                    <div className="position-relative sumsaar-clickable" onClick={() => onSelectStory(story)}>
-                      <img
-                        src={story.lead_image.url}
-                        alt={story.lead_image.caption}
-                        className="w-100 d-block"
-                        style={{ height: '180px', objectFit: 'cover' }}
-                      />
-                      {story.lead_image.is_representational && (
-                        <Badge
-                          bg="dark"
-                          className="position-absolute bottom-0 end-0 m-2 opacity-75"
-                          style={{ fontSize: '0.68rem' }}
-                        >
-                          Representational · {story.lead_image.credit}
-                        </Badge>
-                      )}
-                    </div>
-                  )}
-                  <Card.Body className="d-flex flex-column">
-                    <div className="d-flex justify-content-between align-items-center gap-2 mb-2">
-                      <div className="d-flex flex-wrap gap-1">
-                        <Badge
-                          bg={story.status === 'developing' ? 'warning' : 'success'}
-                          text={story.status === 'developing' ? 'dark' : undefined}
-                          className="text-uppercase"
-                          style={{ fontSize: '0.68rem' }}
-                        >
-                          {story.status}
-                        </Badge>
-                        {story.topics.map((t) => (
-                          <Badge
-                            key={t}
-                            bg="secondary"
-                            className="fw-normal"
-                            style={{ fontSize: '0.7rem' }}
-                          >
-                            {t}
-                          </Badge>
-                        ))}
-                      </div>
-                      <span className="small sumsaar-muted text-nowrap">{story.updated_at}</span>
-                    </div>
-
-                    <Card.Title
-                      className="h5 fw-bold sumsaar-clickable mb-2"
-                      onClick={() => onSelectStory(story)}
-                    >
-                      {story.headline}
-                    </Card.Title>
-
-                    <Card.Text className="sumsaar-muted small flex-grow-1 mb-3">
-                      {story.summary}
-                    </Card.Text>
-
-                    <div
-                      className="d-flex flex-wrap justify-content-between align-items-center gap-2 pt-2 border-top"
-                      style={{ borderColor: 'var(--panel-border)' }}
-                    >
-                      <div className="d-flex align-items-center gap-3 small sumsaar-muted">
-                        <span>
-                          <i className="bi bi-diagram-3 me-1" />
-                          {story.sources.length} sources
-                        </span>
-                        <span>
-                          <i className="bi bi-clock me-1" />
-                          {story.read_time}
-                        </span>
-                        {searchQuery.trim() && (
-                          <span>
-                            RRF: <strong>{story.rrf_score}</strong>
-                          </span>
-                        )}
-                      </div>
-
-                      <div className="d-flex align-items-center gap-1">
-                        <Button
-                          variant="outline-secondary"
-                          size="sm"
-                          onClick={() => onToggleLike(story.id)}
-                          title="Like story"
-                        >
-                          <i className="bi bi-hand-thumbs-up me-1" />
-                          {story.likes}
-                        </Button>
-                        <Button
-                          variant={story.bookmarked ? 'primary' : 'outline-secondary'}
-                          size="sm"
-                          onClick={() => onToggleBookmark(story.id)}
-                          title="Bookmark"
-                        >
-                          <i className={story.bookmarked ? 'bi bi-bookmark-fill' : 'bi bi-bookmark'} />
-                        </Button>
-                        <Button
-                          variant={story.following ? 'info' : 'outline-secondary'}
-                          size="sm"
-                          onClick={() => onToggleFollowStory(story.id)}
-                          title="Follow developing story"
-                        >
-                          <i className={story.following ? 'bi bi-bell-fill' : 'bi bi-bell'} />
-                        </Button>
-                        <Button
-                          variant="primary"
-                          size="sm"
-                          onClick={() => onSelectStory(story)}
-                        >
-                          Read
-                        </Button>
-                      </div>
-                    </div>
-                  </Card.Body>
-                </Card>
-              </Col>
-            ))}
-          </Row>
+          <Row className="g-3">{paginated.map(renderStoryCard)}</Row>
 
           <div className="d-flex flex-wrap justify-content-between align-items-center gap-3 mt-4">
             <div className="d-flex align-items-center gap-2 small sumsaar-muted">
@@ -380,6 +524,8 @@ export default function ReaderFeed({
                 <option value={4}>4 / page</option>
                 <option value={8}>8 / page</option>
                 <option value={12}>12 / page</option>
+                <option value={24}>24 / page</option>
+                <option value={40}>40 / page</option>
               </Form.Select>
             </div>
 

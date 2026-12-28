@@ -30,6 +30,7 @@ export default function ArticleDetail({
   onToggleLike,
   onToggleBookmark,
   onToggleFollowStory,
+  onSelectStory,
 }) {
   const [highlightedSourceId, setHighlightedSourceId] = useState(null);
   const [activeTab, setActiveTab] = useState('timeline');
@@ -172,6 +173,36 @@ export default function ArticleDetail({
               </div>
             </Card.Body>
           </Card>
+
+          {Array.isArray(story.related_stories) && story.related_stories.length > 0 && (
+            <Card className="sumsaar-surface rounded-3 mt-3">
+              <Card.Body>
+                <Card.Title className="h6 fw-bold mb-2">
+                  <i className="bi bi-link-45deg me-1" />
+                  Possibly Related Developing Stories
+                </Card.Title>
+                <ListGroup variant="flush">
+                  {story.related_stories.map((rel) => (
+                    <ListGroup.Item
+                      key={rel.id}
+                      action
+                      onClick={() => onSelectStory?.(rel.id)}
+                      className="px-2 py-2 bg-transparent d-flex justify-content-between align-items-center gap-2"
+                      style={{ color: 'var(--text-color)', borderColor: 'var(--panel-border)' }}
+                    >
+                      <div className="small fw-semibold">{rel.headline}</div>
+                      <div className="d-flex align-items-center gap-1 flex-shrink-0">
+                        <Badge bg="secondary">{rel.source_count} src</Badge>
+                        <Badge bg="info" text="dark">
+                          {Math.round((rel.similarity || 0) * 100)}%
+                        </Badge>
+                      </div>
+                    </ListGroup.Item>
+                  ))}
+                </ListGroup>
+              </Card.Body>
+            </Card>
+          )}
         </Col>
 
         <Col xs={12} lg={4}>
