@@ -47,13 +47,14 @@ function toQuery(params = {}) {
 
 export const api = {
   health: () => request('/health/'),
+  getTopics: () => request('/topics/'),
   getArticles: (params) => request(`/articles/${toQuery(params)}`),
   getArticle: (id) => request(`/articles/${id}/`),
   searchArticles: (q) => request(`/search/?q=${encodeURIComponent(q)}`),
   getRawArticles: (params) => request(`/raw-articles/${toQuery(params)}`),
   getRawArticle: (id) => request(`/raw-articles/${id}/`),
   getPipelineOverview: () => request('/pipeline/'),
-  getSources: () => request('/sources/'),
+  getSources: (params) => request(`/sources/${toQuery(params)}`),
   discoverSource: (url) =>
     request('/sources/discover/', { method: 'POST', body: JSON.stringify({ url }) }),
   createSource: (payload) =>

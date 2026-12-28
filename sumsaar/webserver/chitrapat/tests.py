@@ -1168,3 +1168,17 @@ class ExpandedCoverageTests(TestCase):
         self.assertEqual(rec.max_tokens, 1536)
         self.assertFalse(rec._is_ollama)
 
+    def test_topics_endpoint_and_bookmarked_only_filter(self):
+        res_topics = self.client.get('/api/topics/')
+        self.assertEqual(res_topics.status_code, status.HTTP_200_OK)
+        self.assertIn('Finance', res_topics.data['results'])
+
+        self.client.force_authenticate(user=self.reader)
+        self.client.post(
+            f'/api/articles/{self.article.id}/interact/', {'interaction_type': 'bookmark'}, format='json'
+        )
+        res_bm = self.client.get('/api/articles/?bookmarked_only=1')
+        self.assertEqual(res_bm.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_bm.data['count'], 1)
+        self.assertEqual(res_bm.data['results'][0]['id'], self.article.id)
+

@@ -72,6 +72,10 @@ export default function App() {
   const [topicResults, setTopicResults] = useState(null);
   const [sortOrder, setSortOrder] = useState('last_modified');
   const [wireMode, setWireMode] = useState('all');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
+  const [serverTopics, setServerTopics] = useState([]);
+  const [serverBookmarks, setServerBookmarks] = useState(null);
   const [fetchedStory, setFetchedStory] = useState(null);
   const [user, setUser] = useState(null);
   const [showLogin, setShowLogin] = useState(false);
@@ -149,14 +153,18 @@ export default function App() {
         await api.health();
         if (!active) return;
         setApiConnected(true);
-        const [articlesRes, sourcesRes, rawRes, authRes, cfgRes] = await Promise.all([
+        const [articlesRes, sourcesRes, rawRes, authRes, cfgRes, topicsRes] = await Promise.all([
           api.getArticles({ page_size: 50 }),
-          api.getSources().catch(() => []),
+          api.getSources({ page_size: 100 }).catch(() => []),
           api.getRawArticles({ page_size: 50 }).catch(() => ({ results: [] })),
           api.authMe().catch(() => null),
           api.getConfig().catch(() => null),
+          api.getTopics().catch(() => ({ results: [] })),
         ]);
         if (!active) return;
+        if (Array.isArray(topicsRes?.results) && topicsRes.results.length > 0) {
+          setServerTopics(topicsRes.results);
+        }
         const cfgMap = Object.fromEntries((cfgRes?.configs || []).map((c) => [c.key, c.value]));
         if (cfgMap.TOP_N_TOPICS !== undefined) {
           setTopTopicsCount(Math.max(1, Number(cfgMap.TOP_N_TOPICS) || 12));
@@ -164,6 +172,15 @@ export default function App() {
         if (authRes?.authenticated) {
           setUser(authRes);
           api.getPreferences().then((prefs) => active && applyUserPrefs(prefs)).catch(() => {});
+          api
+            .getArticles({ bookmarked_only: 1, page_size: 50 })
+            .then((bmRes) => {
+              if (active) {
+                const list = Array.isArray(bmRes) ? bmRes : bmRes?.results || [];
+                setServerBookmarks(list.map(mapArticle));
+              }
+            })
+            .catch(() => {});
         }
         const articlesList = Array.isArray(articlesRes) ? articlesRes : articlesRes?.results || [];
         setServerTotalCount(
@@ -235,9 +252,12 @@ export default function App() {
     if (!apiConnected) return;
     if (
       selectedTopic === 'All' &&
+      statusFilter === 'all' &&
       sortOrder === 'last_modified' &&
       wireMode === 'all' &&
       feedMode !== 'following' &&
+      !dateFrom &&
+      !dateTo &&
       serverPage === 1
     ) {
       setTopicResults(null);
@@ -248,8 +268,17 @@ export default function App() {
     if (selectedTopic !== 'All') {
       params.topic = selectedTopic;
     }
+    if (statusFilter !== 'all') {
+      params.status = statusFilter;
+    }
     if (wireMode !== 'all') {
       params.wire_mode = wireMode;
+    }
+    if (dateFrom) {
+      params.date_from = dateFrom;
+    }
+    if (dateTo) {
+      params.date_to = dateTo;
     }
     if (feedMode === 'following') {
       if (followedTopics.length > 0) {
@@ -274,7 +303,7 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [selectedTopic, sortOrder, wireMode, feedMode, followedTopics, serverPage, apiConnected]);
+  }, [selectedTopic, statusFilter, sortOrder, wireMode, feedMode, followedTopics, dateFrom, dateTo, serverPage, apiConnected]);
 
   const toggleTheme = () => {
     const next = theme === 'dark' ? 'light' : 'dark';
@@ -426,7 +455,7 @@ export default function App() {
   };
 
   const liveTopics = Array.from(
-    new Set(stories.flatMap((s) => s.topics || []).filter(Boolean))
+    new Set([...serverTopics, ...stories.flatMap((s) => s.topics || [])].filter(Boolean))
   ).sort();
   const availableTopics = liveTopics.length > 0 ? liveTopics : ALL_TOPICS;
 
@@ -484,7 +513,13 @@ export default function App() {
       active = false;
     };
   }, [selectedStoryId, apiConnected]);
-  const bookmarkedStories = stories.filter((s) => s.bookmarked);
+  const bookmarkedStories =
+    serverBookmarks !== null
+      ? serverBookmarks.filter((b) => {
+          const loaded = allLoadedStories.find((s) => s.id === b.id);
+          return loaded ? loaded.bookmarked : true;
+        })
+      : stories.filter((s) => s.bookmarked);
 
   return (
     <div className="min-vh-100 d-flex flex-column">
@@ -568,7 +603,10 @@ export default function App() {
               selectedTopic={selectedTopic}
               setSelectedTopic={setSelectedTopic}
               statusFilter={statusFilter}
-              setStatusFilter={setStatusFilter}
+              setStatusFilter={(nextStatus) => {
+                setStatusFilter(nextStatus);
+                setServerPage(1);
+              }}
               feedMode={feedMode}
               setFeedMode={(mode) => {
                 setFeedMode(mode);
@@ -609,6 +647,16 @@ export default function App() {
               wireMode={wireMode}
               setWireMode={(w) => {
                 setWireMode(w);
+                setServerPage(1);
+              }}
+              dateFrom={dateFrom}
+              setDateFrom={(d) => {
+                setDateFrom(d);
+                setServerPage(1);
+              }}
+              dateTo={dateTo}
+              setDateTo={(d) => {
+                setDateTo(d);
                 setServerPage(1);
               }}
               serverPage={serverPage}

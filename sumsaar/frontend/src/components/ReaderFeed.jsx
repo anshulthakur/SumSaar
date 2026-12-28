@@ -27,6 +27,10 @@ export default function ReaderFeed({
   setSortOrder: setControlledSortOrder,
   wireMode: controlledWireMode,
   setWireMode: setControlledWireMode,
+  dateFrom: controlledDateFrom,
+  setDateFrom: setControlledDateFrom,
+  dateTo: controlledDateTo,
+  setDateTo: setControlledDateTo,
   serverPage = 1,
   serverTotalCount = 0,
   onServerPageChange,
@@ -41,8 +45,12 @@ export default function ReaderFeed({
   const [localWireMode, setLocalWireMode] = useState('all');
   const wireMode = controlledWireMode ?? localWireMode;
   const setWireMode = setControlledWireMode ?? setLocalWireMode;
-  const [dateFrom, setDateFrom] = useState('');
-  const [dateTo, setDateTo] = useState('');
+  const [localDateFrom, setLocalDateFrom] = useState('');
+  const dateFrom = controlledDateFrom ?? localDateFrom;
+  const setDateFrom = setControlledDateFrom ?? setLocalDateFrom;
+  const [localDateTo, setLocalDateTo] = useState('');
+  const dateTo = controlledDateTo ?? localDateTo;
+  const setDateTo = setControlledDateTo ?? setLocalDateTo;
   const [topicSearch, setTopicSearch] = useState('');
   const [topicRankMode, setTopicRankMode] = useState('hot');
 

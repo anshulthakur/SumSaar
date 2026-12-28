@@ -3,6 +3,7 @@ from .articles import (
     RawArticleListView,
     SynthesizedArticleDetailView,
     SynthesizedArticleListView,
+    TopicListView,
 )
 from .health import HealthCheckView
 from .operations import (
@@ -63,5 +64,6 @@ __all__ = [
     'RuntimeConfigView',
     'SynthesizedArticleDetailView',
     'SynthesizedArticleListView',
+    'TopicListView',
     'UserPreferencesView',
 ]

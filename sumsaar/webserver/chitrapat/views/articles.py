@@ -1,7 +1,10 @@
+from collections import Counter
+
 from django.contrib.postgres.search import SearchQuery
 from django.db.models import F, Func, IntegerField, Q
 from rest_framework import generics, permissions
 from rest_framework.response import Response
+from rest_framework.views import APIView
 
 from chitrapat.models import RawArticle, SynthesizedArticle, UserProfile
 from chitrapat.serializers import (
@@ -102,6 +105,14 @@ class SynthesizedArticleListView(generics.ListAPIView):
             qs = qs.filter(sources_count__gte=2)
         elif wire_mode == 'wires':
             qs = qs.filter(sources_count=1)
+        bookmarked_only = (self.request.query_params.get('bookmarked_only') or '').strip()
+        if bookmarked_only:
+            if not getattr(self.request.user, 'is_authenticated', False):
+                return qs.none()
+            qs = qs.filter(
+                userinteraction__user=self.request.user,
+                userinteraction__interaction_type='bookmark',
+            ).distinct()
         return apply_date_and_sort(
             qs,
             self.request,
@@ -140,6 +151,24 @@ class RawArticleListView(generics.ListAPIView):
             allowed_sorts={'newest': '-fetched_at', 'oldest': 'fetched_at'},
             default_sort='-fetched_at',
         )
+
+
+class TopicListView(APIView):
+    """Return top distinct topics across all non-merged synthesized articles."""
+
+    def get(self, request):
+        counts = Counter()
+        for topics in (
+            SynthesizedArticle.objects.exclude(cluster__status='merged')
+            .order_by('-updated_at')
+            .values_list('topics', flat=True)[:500]
+        ):
+            for t in topics or []:
+                cleaned = str(t).strip()
+                if cleaned:
+                    counts[cleaned] += 1
+        ordered = [topic for topic, _ in counts.most_common(100)]
+        return Response({'results': ordered})
 
 
 class RawArticleDetailView(generics.RetrieveAPIView):

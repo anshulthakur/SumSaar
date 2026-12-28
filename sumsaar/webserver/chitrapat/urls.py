@@ -5,6 +5,7 @@ app_name = 'chitrapat'
 
 urlpatterns = [
     path('api/health/', views.HealthCheckView.as_view(), name='health'),
+    path('api/topics/', views.TopicListView.as_view(), name='topic_list'),
     path('api/search/', views.HybridSearchView.as_view(), name='hybrid_search'),
     path('api/articles/', views.SynthesizedArticleListView.as_view(), name='article_list'),
     path('api/articles/<int:pk>/', views.SynthesizedArticleDetailView.as_view(), name='article_detail'),

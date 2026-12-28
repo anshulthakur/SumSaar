@@ -150,7 +150,7 @@ export default function OpsWorkbenchTab({
 
       {workbenchView === 'graph' && (
         <ClusterGraph
-          stories={stories}
+          stories={pagedClusters}
           selectedClusterId={selectedClusterId}
           onSelectCluster={setSelectedClusterId}
         />
@@ -298,7 +298,7 @@ export default function OpsWorkbenchTab({
                       variant="outline-warning"
                       onClick={() => {
                         setSplitUrls([]);
-                        const firstOther = stories.find(
+                        const firstOther = activePool.find(
                           (s) => s.cluster_id !== selectedStory.cluster_id
                         );
                         setMergeSourceId(firstOther ? String(firstOther.cluster_id) : '');
