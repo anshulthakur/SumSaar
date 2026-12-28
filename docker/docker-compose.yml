@@ -1,5 +1,12 @@
+x-logging: &default-logging
+  driver: "json-file"
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   django:
+    logging: *default-logging
     build:
       context: .
       dockerfile: ./Django_Dockerfile
@@ -25,6 +32,7 @@ services:
       start_period: 15s
 
   django-migrate:
+    logging: *default-logging
     build:
       context: .
       dockerfile: ./Django_Dockerfile
@@ -38,6 +46,7 @@ services:
       - image_env
 
   celery-ingestion:
+    logging: *default-logging
     build:
       context: .
       dockerfile: ./Celery_Dockerfile
@@ -63,6 +72,7 @@ services:
       start_period: 20s
 
   celery-llm:
+    logging: *default-logging
     build:
       context: .
       dockerfile: ./Celery_Dockerfile
@@ -86,6 +96,7 @@ services:
       start_period: 20s
 
   celery-beat:
+    logging: *default-logging
     build:
       context: .
       dockerfile: ./Celery_Dockerfile
@@ -101,6 +112,7 @@ services:
       - image_env
 
   postgres:
+    logging: *default-logging
     image: pgvector/pgvector:pg18
     env_file:
       - image_env
@@ -118,6 +130,7 @@ services:
     restart: always
 
   redis:
+    logging: *default-logging
     image: redis:7.2-bookworm
     ports:
       - "6379:6379"
@@ -130,6 +143,7 @@ services:
     restart: always
 
   playwright:
+    logging: *default-logging
     image: mcr.microsoft.com/playwright:v1.58.0-jammy
     command: npx -y playwright run-server --port 3000 --host 0.0.0.0
     ipc: host
@@ -138,6 +152,7 @@ services:
     restart: always
 
   frontend:
+    logging: *default-logging
     build:
       context: ../sumsaar/frontend
       dockerfile: Dockerfile
@@ -152,9 +167,10 @@ services:
     restart: always
 
   flower:
+    logging: *default-logging
     image: mher/flower:2.0
     profiles: ["observability"]
-    command: celery --broker=redis://redis:6379/0 flower --port=5555
+    command: celery --broker=redis://redis:6379/0 flower --port=5555 --max_tasks=10000 --purge_offline_workers=300
     ports:
       - "5555:5555"
     depends_on:
@@ -163,11 +179,13 @@ services:
     restart: unless-stopped
 
   phoenix:
+    logging: *default-logging
     image: arizephoenix/phoenix:latest
     profiles: ["observability"]
     environment:
       PHOENIX_WORKING_DIR: /mnt/data
       PHOENIX_ENABLE_AUTH: "false"
+      PHOENIX_DEFAULT_RETENTION_POLICY_DAYS: "${PHOENIX_RETENTION_DAYS:-7}"
     volumes:
       - phoenix-data:/mnt/data
     ports:

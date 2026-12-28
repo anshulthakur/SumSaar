@@ -476,16 +476,9 @@ class ClusterMergeView(APIView):
         if not target_art or not source_art:
             return Response({'detail': 'Both clusters must have articles.'}, status=400)
 
-        merged_sources = list(dict.fromkeys([*(target_art.sources or []), *(source_art.sources or [])]))
-        target_art.sources = merged_sources
-        target_art.save(update_fields=['sources', 'updated_at'])
-        for ce in source_cluster.entities.all():
-            ClusterEntity.objects.get_or_create(
-                cluster=target, entity=ce.entity, entity_type=ce.entity_type
-            )
-        source_cluster.status = 'merged'
-        source_cluster.save(update_fields=['status', 'last_updated'])
-        ArticleVector.objects.filter(article=source_art).delete()
+        from sumsaar.pipeline import merge_clusters_db
+
+        merged_sources, _, _ = merge_clusters_db(target_art, [source_art])
         return Response({'cluster_id': target.id, 'merged_sources': merged_sources})
 
 

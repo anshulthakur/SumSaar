@@ -42,23 +42,64 @@ def parse_date_utc(pub_date_str: Optional[str]) -> Optional[datetime]:
         return None
 
 
-def _extract_entry_content(url: str, rss_html: str) -> tuple[str, str]:
-    """Return (raw_html, clean_text) using trafilatura first, Playwright fallback."""
-    html, text, _ = _extract_entry_content_with_meta(url, rss_html)
+def _resolve_source_hints(source: DataSource) -> tuple[str, str]:
+    """Resolve (content_mode, render_mode) from DataSource.config with legacy feed_type support."""
+    cfg = source.config if isinstance(source.config, dict) else {}
+    content_mode = cfg.get('content_mode')
+    if not content_mode:
+        legacy_ft = cfg.get('feed_type')
+        if legacy_ft == 'title':
+            content_mode = 'blurb'
+        elif legacy_ft == 'story':
+            content_mode = 'full'
+        else:
+            content_mode = 'auto'
+    render_mode = cfg.get('render_mode') or 'auto'
+    return content_mode, render_mode
+
+
+def _extract_entry_content(
+    url: str,
+    rss_html: str,
+    content_mode: str = 'auto',
+    render_mode: str = 'auto',
+) -> tuple[str, str]:
+    """Return (raw_html, clean_text) using configured content_mode and render_mode."""
+    html, text, _ = _extract_entry_content_with_meta(
+        url, rss_html, content_mode=content_mode, render_mode=render_mode
+    )
     return html, text
 
 
-def _extract_entry_content_with_meta(url: str, rss_html: str) -> tuple[str, str, bool]:
-    """Return (raw_html, clean_text, used_playwright) using trafilatura first, Playwright fallback."""
+def _extract_entry_content_with_meta(
+    url: str,
+    rss_html: str,
+    content_mode: str = 'auto',
+    render_mode: str = 'auto',
+) -> tuple[str, str, bool]:
+    """Return (raw_html, clean_text, used_playwright) honoring content_mode & render_mode."""
     rss_text = BeautifulSoup(rss_html, 'html.parser').get_text(' ', strip=True) if rss_html else ''
-    if len(rss_text) >= 250:
+    if content_mode == 'full' and rss_text:
         return rss_html, rss_text, False
+    if content_mode == 'auto' and len(rss_text) >= 250:
+        return rss_html, rss_text, False
+
+    if render_mode == 'js':
+        try:
+            pw_html, pw_text = scrape_with_playwright(url)
+            return pw_html, pw_text, True
+        except Exception as exc:
+            logger.warning('Playwright JS extraction failed for %s: %s', url, exc)
+            return '', rss_text, False
 
     downloaded = trafilatura.fetch_url(url)
     if downloaded:
         extracted = trafilatura.extract(downloaded) or ''
         if len(extracted) >= 120:
             return downloaded, extracted, False
+
+    if render_mode == 'ssr':
+        return downloaded or '', rss_text, False
 
     try:
         pw_html, pw_text = scrape_with_playwright(url)
@@ -118,8 +159,12 @@ def ingest_source(source: DataSource, max_entries: int = 25) -> int:
         )
         return 0
 
+    content_mode, render_mode = _resolve_source_hints(source)
+
     if source.source_type == 'web':
-        html, text, used_pw = _extract_entry_content_with_meta(source.url, '')
+        html, text, used_pw = _extract_entry_content_with_meta(
+            source.url, '', content_mode='blurb', render_mode=render_mode
+        )
         if used_pw:
             PipelineEvent.objects.create(
                 feed_id=source.id,
@@ -184,7 +229,16 @@ def ingest_source(source: DataSource, max_entries: int = 25) -> int:
             )
             return 0
     else:
-        feed_obj = feedparser.parse(source.url)
+        try:
+            resp = requests.get(
+                source.url,
+                headers={'User-Agent': 'Mozilla/5.0 (compatible; SumSaar/1.0)'},
+                timeout=15,
+            )
+            resp.raise_for_status()
+            feed_obj = feedparser.parse(resp.content)
+        except requests.RequestException:
+            feed_obj = feedparser.parse(source.url)
         if getattr(feed_obj, 'bozo', False) and not feed_obj.entries:
             PipelineEvent.objects.create(
                 feed_id=source.id,
@@ -241,7 +295,9 @@ def ingest_source(source: DataSource, max_entries: int = 25) -> int:
             (c.get('value', '') for c in entry.get('content', []) if 'html' in c.get('type', '')),
             getattr(entry, 'summary', '') or '',
         )
-        raw_html, clean_text, used_pw = _extract_entry_content_with_meta(link, rss_html)
+        raw_html, clean_text, used_pw = _extract_entry_content_with_meta(
+            link, rss_html, content_mode=content_mode, render_mode=render_mode
+        )
         if used_pw:
             PipelineEvent.objects.create(
                 feed_id=source.id,

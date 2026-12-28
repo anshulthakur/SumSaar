@@ -19,7 +19,15 @@ export default function OpsOverviewTab({ liveOverview, beatConfigs = [], knobs =
   }));
 
   const latencies = liveOverview?.stage_latencies_24h || {};
-  const stageRows = ['fetch', 'extract', 'cluster', 'llm', 'archive'].map((stageName) => {
+  const stageRows = [
+    'fetch',
+    'extract',
+    'cluster',
+    'extract_facts',
+    'reconcile',
+    'llm',
+    'archive',
+  ].map((stageName) => {
     const rows = (liveOverview?.stage_breakdown_24h || []).filter(
       (r) => r.stage === stageName
     );

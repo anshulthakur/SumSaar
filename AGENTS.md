@@ -4,6 +4,7 @@
 - Always create and update a `steps.md` file in the docs folder to lay out the plan of action stepwise and keep updating each step once it is done. This will serve as a cross-chat and cross-system state.
 - Always club your actions into batch requests to avoid making too many calls to the LLM servers and exhaust the rate limit.
 - All tests and verification commands must be executed inside Docker containers (e.g., `docker compose -f docker/docker-compose.yml run --rm ...`), not on the host `venv/`.
+- **Container Log Rotation & Bounded Retention:** Every Docker service must configure log rotation (`logging` with `max-size` and `max-file`) and explicit data/task retention policies (e.g., `PHOENIX_DEFAULT_RETENTION_POLICY_DAYS`, Flower `--max_tasks`, `RAW_ARTICLE_RETENTION_DAYS`) so no container accumulates unbounded storage or fills the disk.
 
 ## Rules to abide by
 

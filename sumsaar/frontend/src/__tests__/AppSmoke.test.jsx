@@ -641,6 +641,8 @@ describe('Section J Expanded Frontend Coverage', () => {
     expect(formatDuration(12400)).toBe('12.4 s');
     expect(formatDuration(135000)).toBe('2m 15s');
 
+    const onOpenCluster = vi.fn();
+    const onInspectRawArticle = vi.fn();
     render(
       <OpsJobsTab
         liveEvents={[
@@ -650,13 +652,15 @@ describe('Section J Expanded Frontend Coverage', () => {
             stage: 'llm',
             outcome: 'ok',
             duration_ms: 12400,
-            detail: 'StoryUpdater merged RawArticle #99',
+            detail: 'StoryUpdater merged RawArticle #99 into Cluster #12 / Article #5',
             created_at: '2026-12-28T07:30:00Z',
           },
         ]}
         eventsTotal={1}
         eventsQuery={{ page: 1, sort: 'newest', dateFrom: '', dateTo: '', q: '', stage: 'all' }}
         setEventsQuery={vi.fn()}
+        onOpenCluster={onOpenCluster}
+        onInspectRawArticle={onInspectRawArticle}
       />
     );
 
@@ -664,6 +668,11 @@ describe('Section J Expanded Frontend Coverage', () => {
     expect(screen.getByText('12.4 s')).toBeInTheDocument();
     expect(screen.getByText('LLM · StoryUpdater')).toBeInTheDocument();
     expect(screen.getByText('Timestamp')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'RawArticle #99' }));
+    expect(onInspectRawArticle).toHaveBeenCalledWith(99);
+    fireEvent.click(screen.getByRole('button', { name: 'Cluster #12' }));
+    expect(onOpenCluster).toHaveBeenCalledWith(12);
+    expect(screen.getByRole('link', { name: 'Article #5' })).toHaveAttribute('href', '/articles/5');
   });
 
   it('renders Flower and Phoenix observability deep-links in OpsOverviewTab', () => {
@@ -695,6 +704,8 @@ describe('Section J Expanded Frontend Coverage', () => {
     );
     expect(screen.getByRole('button', { name: /flower/i })).toHaveAttribute('href', expect.stringContaining(':5555'));
     expect(screen.getByRole('button', { name: /phoenix traces/i })).toHaveAttribute('href', expect.stringContaining(':6006'));
+    expect(screen.getByText('EXTRACT_FACTS')).toBeInTheDocument();
+    expect(screen.getByText('RECONCILE')).toBeInTheDocument();
   });
 
   it('supports sorting and status filtering in OpsWorkbenchTab and humanizes latency in OpsSourcesTab', () => {
@@ -730,6 +741,7 @@ describe('Section J Expanded Frontend Coverage', () => {
               avg_latency_ms: 1840,
               stage_counts: { fetch_ok: 1, staged_ok: 1, clustered: 1 },
               error_breakdown: [],
+              config: { content_mode: 'blurb', render_mode: 'js' },
             },
           ]}
           onOpenInspector={vi.fn()}
@@ -749,5 +761,37 @@ describe('Section J Expanded Frontend Coverage', () => {
     fireEvent.change(statusSelect, { target: { value: 'settled' } });
     expect(screen.getByText('Story Clusters (1)')).toBeInTheDocument();
     expect(screen.getByText('1.8 s')).toBeInTheDocument();
+    expect(screen.getByText('blurb')).toBeInTheDocument();
+    expect(screen.getByText('js')).toBeInTheDocument();
+  });
+
+  it('allows toggling undated context facts in ArticleDetail timeline', () => {
+    render(
+      <ArticleDetail
+        story={{
+          id: 1,
+          headline: 'Context Toggle Story',
+          status: 'developing',
+          topics: ['Policy'],
+          paragraphs: ['Body [1].'],
+          updated_at: '2026-12-28T10:00:00Z',
+          facts_timeline: [
+            { entity: 'Event', value: 'Signed pact', timestamp: '2026-12-26', source: 'https://a.com/1' },
+            { entity: 'Treaty', value: 'Background rule', timestamp: '', source: 'https://a.com/1' },
+          ],
+          sources: [{ id: 1, outlet: 'a.com', url: 'https://a.com/1', title: 'A' }],
+          media: [],
+        }}
+        onBack={vi.fn()}
+        onToggleLike={vi.fn()}
+        onToggleBookmark={vi.fn()}
+        onToggleFollowStory={vi.fn()}
+        onSelectStory={vi.fn()}
+      />
+    );
+    expect(screen.getByText('Background rule')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /hide context/i }));
+    expect(screen.queryByText('Background rule')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /show context \(\+1\)/i })).toBeInTheDocument();
   });
 });

@@ -180,9 +180,23 @@ class FactExtractor(LLM):
             'Extract key atomic facts, figures, dates, and distinct events from the text. '
             'Return strict JSON matching the schema with a list of facts '
             '(entity, value, timestamp, source, conflict_resolved=false). '
-            'Only include dated chronological events or key factual milestones; '
-            'always populate timestamp (e.g. "YYYY-MM-DD", "Month YYYY", or "Month DD, YYYY"), '
-            'never emit meta-dates like publication date, and keep value as a complete event statement.'
+            'For dated events, populate timestamp (e.g. "YYYY-MM-DD", "Month YYYY", or "Month DD, YYYY") '
+            'and anchor relative phrases like "yesterday" or "Monday" using the provided Published Date. '
+            'For timeless background/context facts (e.g. treaties, capacity, attribution), set timestamp="". '
+            'Never emit meta-dates like article publication date, and keep value as a complete statement.'
+        )
+
+
+class TimelineReconciler(LLM):
+    role_name = 'TimelineReconciler'
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.system_prompt = (
+            'You are a meticulous news fact-checker reconciling an existing story timeline with new facts. '
+            'Merge duplicate facts, preserve accurate timestamps on dated events (and timestamp="" on timeless context), '
+            'and NEVER drop or invent the source URL on any fact. '
+            'If a new fact updates or contradicts an older figure/status, keep the latest truth and set conflict_resolved=true.'
         )
 
 
@@ -193,13 +207,12 @@ class StoryUpdater(LLM):
         super().__init__(**kwargs)
         self.system_prompt = (
             'You are a news editor maintaining a developing story. '
-            'Given Current Story, Numbered Sources ([1], [2], ...), Existing Facts Timeline, and New Facts, '
-            'produce an updated headline, comprehensive narrative, keywords, and chronologically ordered facts_timeline. '
-            'Cite claims inline in content using bracketed source numbers like [1] or [2] matching the Numbered Sources list. '
-            'Always preserve accurate timestamps (YYYY-MM-DD or Month YYYY) on each timeline item. '
-            'If a new fact contradicts or updates an older number/status, resolve the conflict '
-            'chronologically, set conflict_resolved=true on the updated fact, and reflect the latest figure '
-            'in the narrative without deleting relevant historical context.'
+            'Given Current Story, Numbered Sources ([1], [2], ...), Reconciled Chronological Timeline, '
+            'and Background & Context Facts (each tagged with [n] source numbers), '
+            'produce an updated headline and a comprehensive, well-structured narrative '
+            'that preserves inline [1], [2] citations matching the Numbered Sources list. '
+            'Incorporate both dated timeline milestones and undated background context, '
+            'reflecting any conflict_resolved=true updates without losing relevant historical context.'
         )
 
 

@@ -138,6 +138,30 @@ class DataSourceSerializer(serializers.ModelSerializer):
             'updated_at',
         ]
 
+    def validate_config(self, value):
+        if value is None:
+            return {}
+        if not isinstance(value, dict):
+            raise serializers.ValidationError('config must be a JSON object.')
+        cleaned = dict(value)
+        content_mode = cleaned.get('content_mode')
+        if not content_mode and cleaned.get('feed_type') in ('title', 'story'):
+            content_mode = 'blurb' if cleaned['feed_type'] == 'title' else 'full'
+        if content_mode is not None:
+            if content_mode not in ('auto', 'blurb', 'full'):
+                raise serializers.ValidationError(
+                    'config.content_mode must be one of: auto, blurb, full.'
+                )
+            cleaned['content_mode'] = content_mode
+        render_mode = cleaned.get('render_mode')
+        if render_mode is not None:
+            if render_mode not in ('auto', 'ssr', 'js'):
+                raise serializers.ValidationError(
+                    'config.render_mode must be one of: auto, ssr, js.'
+                )
+            cleaned['render_mode'] = render_mode
+        return cleaned
+
     def _get_entry(self, obj):
         tmap = self.context.get('telemetry_map')
         if tmap is not None and obj.id in tmap:

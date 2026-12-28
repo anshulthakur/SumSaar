@@ -299,6 +299,19 @@ export default function OpsConsole({
             eventsTotal={eventsTotal}
             eventsQuery={eventsQuery}
             setEventsQuery={setEventsQuery}
+            onOpenCluster={(clusterId) => {
+              setSelectedClusterId(clusterId);
+              onSelectTab?.('workbench');
+            }}
+            onInspectRawArticle={(rawId) =>
+              setCachedSource({
+                id: rawId,
+                raw_article_id: rawId,
+                title: `RawArticle #${rawId}`,
+                outlet: 'RawArticle Cache',
+                source_type: 'rss',
+              })
+            }
           />
         </Tab>
 

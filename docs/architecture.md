@@ -19,8 +19,7 @@
                              ▼
            LLM Synthesis (OpenAI SDK → Ollama / OpenAI-compatible)
            • New Story: Summarizer ([1], [2] inline citations)
-           • Update ≤2500 chars: Direct StoryUpdater fast-path
-           • Update >2500 chars: FactExtractor → StoryUpdater
+           • Update: Step 1 FactExtractor → Step 2 TimelineReconciler → Step 3 StoryUpdater
            • Compaction / QC: Primary RawArticle re-synthesis
                              │
                              ▼
@@ -85,9 +84,10 @@ Workers are isolated onto two queues so slow LLM inference never blocks feed ing
 ### 3.3 LLM Synthesis & Compaction (`sumsaar/llm.py`, `sumsaar/pipeline.py`)
 * **Client Pooling & Endpoint Guards**: `LLM` pools `OpenAI` clients by `(base_url, api_key)`, caches `RuntimeConfig` (30s TTL), guards Ollama-only `extra_body` (`keep_alive`, `num_ctx`, `repeat_penalty=1.12`, `think`), passes `reasoning_effort='none'` when `reasoning_level == 'off'`, and uses `max_retries=0` (delegating retries to Celery).
 * **New Story**: `Summarizer` generates `LLMArticle` (`title`, `content` with `[1]` citations, `keywords`, `facts_timeline`).
-* **Incremental Update**:
-  * **Short updates (`<= 2500` chars)**: Direct single-call `StoryUpdater` fast-path.
-  * **Long updates (`> 2500` chars)**: `FactExtractor` distills atomic facts first, then `StoryUpdater` merges them within `num_ctx` prompt budgets.
+* **Incremental Update (3-Step Extract → Reconcile → Synthesize)**:
+  1. **Step 1 — `FactExtractor`**: Extracts dated events (anchoring relative dates to `Published Date`) and timeless background/context facts (`timestamp=""`), with Python deterministically stamping `fact.source = raw_article.url`.
+  2. **Step 2 — `TimelineReconciler` + `sumsaar/timeline.py`**: Reconciles existing facts with new facts, resolving contradictions (`conflict_resolved=True`) while preserving `source` URLs, and separating chronological events from timeless context (`split_dated_and_context_facts`).
+  3. **Step 3 — `StoryUpdater`**: Receives `Numbered Sources`, the `[n]`-tagged **Reconciled Chronological Timeline**, and **Background & Context Facts** (`format_tagged_facts`) to synthesize a rich, longer-form narrative without losing `[1]`, `[2]` inline citations.
 * **Developing Cluster Compaction (`compact_developing_clusters`)**: Periodically finds overlapping `developing` clusters, re-synthesizes from primary `RawArticle` texts (`resynthesize_cluster_article`) to avoid summary-of-summary drift, merges entities/timelines/best non-representational image, and marks absorbed duplicates `'merged'`. Quiet clusters are auto-settled via `settle_stale_developing_clusters()`.
 
 ### 3.4 Cold Archival (`chitrapat/tasks.py`, `sumsaar/ingestion/storage.py`)

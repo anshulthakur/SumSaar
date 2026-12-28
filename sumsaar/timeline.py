@@ -84,3 +84,10 @@ def normalize_facts_timeline(facts: list, default_date: str = '') -> List[dict]:
 
     normalized.sort(key=lambda f: _sort_key(f['timestamp']))
     return normalized
+
+
+def split_dated_and_context_facts(facts: list) -> tuple[List[dict], List[dict]]:
+    """Split normalized facts into (dated_timeline_events, undated_context_facts)."""
+    dated = [f for f in (facts or []) if str(f.get('timestamp') or '').strip()]
+    context = [f for f in (facts or []) if not str(f.get('timestamp') or '').strip()]
+    return dated, context

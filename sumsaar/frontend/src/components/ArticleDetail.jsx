@@ -34,6 +34,7 @@ export default function ArticleDetail({
 }) {
   const [highlightedSourceId, setHighlightedSourceId] = useState(null);
   const [activeTab, setActiveTab] = useState('timeline');
+  const [showUndatedContext, setShowUndatedContext] = useState(true);
   const [cachedSource, setCachedSource] = useState(null);
   const [sidebarPage, setSidebarPage] = useState({ timeline: 1, sources: 1, media: 1 });
   const SIDEBAR_PAGE_SIZE = 5;
@@ -70,7 +71,14 @@ export default function ArticleDetail({
     );
   };
 
-  const timelineSlice = (story.facts_timeline || []).slice(
+  const allFacts = story.facts_timeline || [];
+  const datedFactsCount = allFacts.filter((f) => String(f.timestamp || '').trim()).length;
+  const undatedFactsCount = allFacts.length - datedFactsCount;
+  const visibleFacts = showUndatedContext
+    ? allFacts
+    : allFacts.filter((f) => String(f.timestamp || '').trim());
+
+  const timelineSlice = visibleFacts.slice(
     ((sidebarPage.timeline || 1) - 1) * SIDEBAR_PAGE_SIZE,
     (sidebarPage.timeline || 1) * SIDEBAR_PAGE_SIZE
   );
@@ -213,30 +221,71 @@ export default function ArticleDetail({
                 onSelect={(k) => setActiveTab(k || 'timeline')}
                 className="mb-3"
               >
-                <Tab eventKey="timeline" title={`Facts Timeline (${story.facts_timeline.length})`}>
-                  <ListGroup variant="flush">
-                    {timelineSlice.map((fact, idx) => (
-                      <ListGroup.Item
-                        key={idx}
-                        className="px-0 py-2 bg-transparent"
-                        style={{ color: 'var(--text-color)', borderColor: 'var(--panel-border)' }}
+                <Tab eventKey="timeline" title={`Facts Timeline (${allFacts.length})`}>
+                  {undatedFactsCount > 0 && (
+                    <div className="d-flex justify-content-between align-items-center mb-2">
+                      <span className="small sumsaar-muted">
+                        {datedFactsCount} dated · {undatedFactsCount} context
+                      </span>
+                      <Button
+                        size="sm"
+                        variant={showUndatedContext ? 'outline-secondary' : 'outline-primary'}
+                        onClick={() => {
+                          setShowUndatedContext((v) => !v);
+                          setSidebarPage((p) => ({ ...p, timeline: 1 }));
+                        }}
                       >
-                        <div className="d-flex justify-content-between align-items-start gap-2">
-                          <span className="fw-semibold small">{fact.entity}</span>
-                          {fact.conflict_resolved && (
-                            <Badge bg="info" text="dark" style={{ fontSize: '0.65rem' }}>
-                              Updated
-                            </Badge>
-                          )}
-                        </div>
-                        <div className="mt-1">{fact.value}</div>
-                        <div className="small sumsaar-muted mt-1">
-                          {fact.source} · {fact.timestamp}
-                        </div>
-                      </ListGroup.Item>
-                    ))}
+                        {showUndatedContext ? 'Hide context' : `Show context (+${undatedFactsCount})`}
+                      </Button>
+                    </div>
+                  )}
+                  <ListGroup variant="flush">
+                    {timelineSlice.map((fact, idx) => {
+                      const matchedSrc = (story.sources || []).find(
+                        (s) => s.url === fact.source || s.outlet === fact.source
+                      );
+                      return (
+                        <ListGroup.Item
+                          key={idx}
+                          className="px-0 py-2 bg-transparent"
+                          style={{ color: 'var(--text-color)', borderColor: 'var(--panel-border)' }}
+                        >
+                          <div className="d-flex justify-content-between align-items-start gap-2">
+                            <span className="fw-semibold small">{fact.entity}</span>
+                            <div className="d-flex gap-1">
+                              {!String(fact.timestamp || '').trim() && (
+                                <Badge bg="secondary" style={{ fontSize: '0.62rem' }}>
+                                  Context
+                                </Badge>
+                              )}
+                              {fact.conflict_resolved && (
+                                <Badge bg="info" text="dark" style={{ fontSize: '0.65rem' }}>
+                                  Updated
+                                </Badge>
+                              )}
+                            </div>
+                          </div>
+                          <div className="mt-1">{fact.value}</div>
+                          <div className="small sumsaar-muted mt-1 d-flex flex-wrap align-items-center gap-1">
+                            {matchedSrc ? (
+                              <button
+                                type="button"
+                                className="btn btn-link btn-sm p-0 align-baseline"
+                                onClick={() => handleCitationClick(matchedSrc.id)}
+                                title={`Jump to source [${matchedSrc.id}]`}
+                              >
+                                [{matchedSrc.id}] {matchedSrc.outlet}
+                              </button>
+                            ) : (
+                              <span>{fact.source || '—'}</span>
+                            )}
+                            {fact.timestamp ? <span>· {fact.timestamp}</span> : null}
+                          </div>
+                        </ListGroup.Item>
+                      );
+                    })}
                   </ListGroup>
-                  {renderSidebarPagination('timeline', story.facts_timeline.length)}
+                  {renderSidebarPagination('timeline', visibleFacts.length)}
                 </Tab>
 
                 <Tab eventKey="sources" title={`Sources (${story.sources.length})`}>

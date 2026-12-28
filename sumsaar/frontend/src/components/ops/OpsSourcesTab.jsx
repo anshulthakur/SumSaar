@@ -3,6 +3,17 @@ import { Badge, Button, Card, Col, Form, Modal, Row, Table } from 'react-bootstr
 import { formatDuration, formatFullTimestamp, formatRelativeTime } from '../../utils/formatters';
 import { ListFilterBar, ListPaginationBar } from '../ListToolbar';
 
+function resolveHints(cfg = {}) {
+  let contentMode = cfg?.content_mode;
+  if (!contentMode) {
+    if (cfg?.feed_type === 'title') contentMode = 'blurb';
+    else if (cfg?.feed_type === 'story') contentMode = 'full';
+    else contentMode = 'auto';
+  }
+  const renderMode = cfg?.render_mode || 'auto';
+  return { contentMode, renderMode };
+}
+
 export default function OpsSourcesTab({
   feeds,
   onOpenInspector,
@@ -25,6 +36,8 @@ export default function OpsSourcesTab({
     source_type: 'rss',
     url: '',
     rate_limit_rpm: 30,
+    content_mode: 'blurb',
+    render_mode: 'auto',
   });
 
   const PAGE_SIZE = 10;
@@ -100,7 +113,14 @@ export default function OpsSourcesTab({
                 variant="primary"
                 onClick={() => {
                   setEditingId(null);
-                  setFormState({ name: '', source_type: 'rss', url: '', rate_limit_rpm: 30 });
+                  setFormState({
+                    name: '',
+                    source_type: 'rss',
+                    url: '',
+                    rate_limit_rpm: 30,
+                    content_mode: 'blurb',
+                    render_mode: 'auto',
+                  });
                   setShowModal(true);
                 }}
               >
@@ -166,9 +186,26 @@ export default function OpsSourcesTab({
                     </div>
                   </td>
                   <td>
-                    <Badge bg="secondary" className="text-uppercase">
-                      {feed.source_type || 'rss'}
-                    </Badge>
+                    <div className="d-flex flex-wrap gap-1">
+                      <Badge bg="secondary" className="text-uppercase">
+                        {feed.source_type || 'rss'}
+                      </Badge>
+                      {(() => {
+                        const { contentMode, renderMode } = resolveHints(feed.config);
+                        return (
+                          <>
+                            <Badge bg="info" text="dark">
+                              {contentMode}
+                            </Badge>
+                            {renderMode !== 'auto' && (
+                              <Badge bg="warning" text="dark" className="text-uppercase">
+                                {renderMode}
+                              </Badge>
+                            )}
+                          </>
+                        );
+                      })()}
+                    </div>
                   </td>
                   <td>
                     <Badge
@@ -247,12 +284,15 @@ export default function OpsSourcesTab({
                         size="sm"
                         variant="outline-secondary"
                         onClick={() => {
+                          const { contentMode, renderMode } = resolveHints(feed.config);
                           setEditingId(feed.id);
                           setFormState({
                             name: feed.name,
                             source_type: feed.source_type || 'rss',
                             url: feed.url,
                             rate_limit_rpm: feed.rate_limit_rpm || 30,
+                            content_mode: contentMode,
+                            render_mode: renderMode,
                           });
                           setShowModal(true);
                         }}
@@ -380,6 +420,44 @@ export default function OpsSourcesTab({
                 onChange={(e) => setFormState((s) => ({ ...s, url: e.target.value }))}
               />
             </Form.Group>
+            <Row className="g-2">
+              <Col xs={6}>
+                <Form.Group>
+                  <Form.Label className="small mb-1">Feed Content</Form.Label>
+                  <Form.Select
+                    size="sm"
+                    className="sumsaar-input"
+                    aria-label="Feed Content Mode"
+                    value={formState.content_mode}
+                    onChange={(e) =>
+                      setFormState((s) => ({ ...s, content_mode: e.target.value }))
+                    }
+                  >
+                    <option value="blurb">Blurb / Title only (fetch link)</option>
+                    <option value="full">Full article in RSS</option>
+                    <option value="auto">Auto (≥250 chars heuristic)</option>
+                  </Form.Select>
+                </Form.Group>
+              </Col>
+              <Col xs={6}>
+                <Form.Group>
+                  <Form.Label className="small mb-1">Page Rendering</Form.Label>
+                  <Form.Select
+                    size="sm"
+                    className="sumsaar-input"
+                    aria-label="Page Rendering Mode"
+                    value={formState.render_mode}
+                    onChange={(e) =>
+                      setFormState((s) => ({ ...s, render_mode: e.target.value }))
+                    }
+                  >
+                    <option value="auto">Auto (SSR then Playwright)</option>
+                    <option value="ssr">SSR / Static HTML only</option>
+                    <option value="js">JS / SPA (Playwright direct)</option>
+                  </Form.Select>
+                </Form.Group>
+              </Col>
+            </Row>
           </Form>
         </Modal.Body>
         <Modal.Footer>
@@ -391,14 +469,33 @@ export default function OpsSourcesTab({
             size="sm"
             disabled={!formState.name.trim() || !formState.url.trim()}
             onClick={() => {
+              const existingFeed = editingId ? feeds.find((f) => f.id === editingId) : null;
+              const payload = {
+                name: formState.name,
+                source_type: formState.source_type,
+                url: formState.url,
+                rate_limit_rpm: formState.rate_limit_rpm,
+                config: {
+                  ...(existingFeed?.config || {}),
+                  content_mode: formState.content_mode,
+                  render_mode: formState.render_mode,
+                },
+              };
               if (editingId) {
-                onEditSource?.(editingId, formState);
+                onEditSource?.(editingId, payload);
                 notify(`Updated DataSource "${formState.name}"`);
               } else {
-                onAddSource?.(formState);
+                onAddSource?.(payload);
                 notify(`Added DataSource "${formState.name}"`);
               }
-              setFormState({ name: '', source_type: 'rss', url: '', rate_limit_rpm: 30 });
+              setFormState({
+                name: '',
+                source_type: 'rss',
+                url: '',
+                rate_limit_rpm: 30,
+                content_mode: 'blurb',
+                render_mode: 'auto',
+              });
               setEditingId(null);
               setShowModal(false);
             }}

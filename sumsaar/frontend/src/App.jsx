@@ -122,6 +122,7 @@ export default function App() {
     items_24h: s.stage_counts?.staged_ok || 0,
     failures: s.stage_counts?.fetch_err || 0,
     rate_limit_rpm: s.rate_limit_rpm || 30,
+    config: s.config || {},
     stage_counts: s.stage_counts || { fetch_ok: 0, fetch_err: 0, staged_ok: 0, extract_drop: 0, dup_drop: 0, playwright_fallback: 0, clustered: 0, llm_err: 0 },
     error_breakdown: s.error_breakdown || [],
     last_error: null,

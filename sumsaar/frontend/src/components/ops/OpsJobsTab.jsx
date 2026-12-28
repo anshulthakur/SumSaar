@@ -13,7 +13,63 @@ function formatEventAction(ev) {
     if (detail.includes('FactExtractor')) return 'LLM · FactExtractor';
     return 'LLM';
   }
+  if (stage === 'extract_facts') return 'LLM · Extract Facts';
+  if (stage === 'reconcile') return 'LLM · Reconcile';
   return stage ? stage.charAt(0).toUpperCase() + stage.slice(1) : '—';
+}
+
+function renderDetailWithLinks(detail, { onOpenCluster, onInspectRawArticle }) {
+  if (!detail) return '—';
+  const parts = String(detail).split(/(RawArticle #\d+|Cluster #\d+|Article #\d+)/g);
+  return parts.map((part, idx) => {
+    const rawMatch = part.match(/^RawArticle #(\d+)$/);
+    if (rawMatch) {
+      const rawId = Number(rawMatch[1]);
+      return (
+        <button
+          key={idx}
+          type="button"
+          className="btn btn-link btn-sm p-0 align-baseline fw-semibold"
+          onClick={() => onInspectRawArticle?.(rawId)}
+          title={`Inspect cached RawArticle #${rawId}`}
+        >
+          {part}
+        </button>
+      );
+    }
+    const clusterMatch = part.match(/^Cluster #(\d+)$/);
+    if (clusterMatch) {
+      const clusterId = Number(clusterMatch[1]);
+      return (
+        <button
+          key={idx}
+          type="button"
+          className="btn btn-link btn-sm p-0 align-baseline fw-semibold"
+          onClick={() => onOpenCluster?.(clusterId)}
+          title={`Open Cluster #${clusterId} in Workbench`}
+        >
+          {part}
+        </button>
+      );
+    }
+    const artMatch = part.match(/^Article #(\d+)$/);
+    if (artMatch) {
+      const artId = Number(artMatch[1]);
+      return (
+        <a
+          key={idx}
+          href={`/articles/${artId}`}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="fw-semibold"
+          title={`Open Article #${artId} in Reader`}
+        >
+          {part}
+        </a>
+      );
+    }
+    return <span key={idx}>{part}</span>;
+  });
 }
 
 export default function OpsJobsTab({
@@ -21,6 +77,8 @@ export default function OpsJobsTab({
   eventsTotal,
   eventsQuery,
   setEventsQuery,
+  onOpenCluster,
+  onInspectRawArticle,
 }) {
   const rows = (liveEvents || []).map((ev) => ({
     id: ev.id,
@@ -56,7 +114,9 @@ export default function OpsJobsTab({
               aria-label="Filter by stage"
             >
               <option value="all">All Stages</option>
-              <option value="llm">LLM</option>
+              <option value="llm">LLM (Synthesis)</option>
+              <option value="extract_facts">Extract Facts</option>
+              <option value="reconcile">Reconcile Timeline</option>
               <option value="fetch">Fetch</option>
               <option value="extract">Extract</option>
               <option value="cluster">Cluster</option>
@@ -102,7 +162,9 @@ export default function OpsJobsTab({
                   </Badge>
                 </td>
                 <td className="small text-nowrap">{job.duration}</td>
-                <td className="small">{job.detail}</td>
+                <td className="small">
+                  {renderDetailWithLinks(job.detail, { onOpenCluster, onInspectRawArticle })}
+                </td>
               </tr>
             ))}
           </tbody>

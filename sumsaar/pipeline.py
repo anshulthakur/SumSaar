@@ -26,7 +26,14 @@ from chitrapat.models import (
     StoryCluster,
     SynthesizedArticle,
 )
-from sumsaar.llm import FactExtractor, FactExtractorOutput, LLMArticle, StoryUpdater, Summarizer
+from sumsaar.llm import (
+    FactExtractor,
+    FactExtractorOutput,
+    LLMArticle,
+    StoryUpdater,
+    Summarizer,
+    TimelineReconciler,
+)
 from sumsaar.nlp import (
     embed_text,
     extract_entities,
@@ -43,7 +50,7 @@ from sumsaar.settings import (
     SIMILARITY_DISTANCE_THRESHOLD,
 )
 from sumsaar.telemetry import init_llm_telemetry, trace_span
-from sumsaar.timeline import normalize_facts_timeline
+from sumsaar.timeline import normalize_facts_timeline, split_dated_and_context_facts
 
 logger = logging.getLogger(__name__)
 
@@ -89,6 +96,27 @@ def format_numbered_sources(
         else:
             blocks.append(f'[{idx}] {url}')
     return '\n\n---\n\n'.join(blocks)
+
+
+def format_tagged_facts(facts: list, urls: list) -> tuple[str, str]:
+    """
+    Format reconciled facts into (dated_timeline_block, undated_context_block),
+    prefixing each item with its deterministic [n] citation index from urls.
+    """
+    url_to_idx = {u: idx for idx, u in enumerate(urls or [], start=1)}
+    dated, context = split_dated_and_context_facts(facts)
+
+    def _fmt(item: dict) -> str:
+        src = str(item.get('source') or '').strip()
+        tag = f'[{url_to_idx[src]}]' if src in url_to_idx else (f'[{src}]' if src else '')
+        ts = str(item.get('timestamp') or '').strip()
+        prefix = ' '.join(p for p in (f'[{ts}]' if ts else '', tag) if p)
+        status_note = ' (updated)' if item.get('conflict_resolved') else ''
+        return f"- {prefix} {item.get('entity', '')}: {item.get('value', '')}{status_note}".strip()
+
+    dated_block = '\n'.join(_fmt(f) for f in dated) or 'None'
+    context_block = '\n'.join(_fmt(f) for f in context) or 'None'
+    return dated_block, context_block
 
 
 def resynthesize_cluster_article(cluster: StoryCluster, summarizer: Summarizer | None = None) -> bool:
@@ -315,43 +343,78 @@ def process_incoming_article(raw_article_id: int) -> None:
             all_urls = list(dict.fromkeys([*(matched_article.sources or []), raw_article.url]))
             numbered_sources = format_numbered_sources(all_urls)
             source_num = all_urls.index(raw_article.url) + 1
+            pub_date = (raw_article.source_data or {}).get('date', '')
 
-            extracted_facts_list: list = []
-            if len(content) > 2500:
-                fact_extractor = FactExtractor()
-                extracted: FactExtractorOutput = fact_extractor.generate(
-                    f'Source URL: {raw_article.url}\nTitle: {title}\n\n{content[:char_budget]}',
+            # Step 1: Extract dated events & undated context facts from the incoming article
+            step1_start = time.monotonic()
+            fact_extractor = FactExtractor()
+            extracted: FactExtractorOutput = fact_extractor.generate(
+                (
+                    f'Source URL: {raw_article.url}\n'
+                    f'Published Date: {pub_date}\n'
+                    f'Title: {title}\n\n'
+                    f'{content[:char_budget]}'
+                ),
+                schema_model=FactExtractorOutput,
+            )
+            extracted_facts_list = [
+                {**f.model_dump(), 'source': raw_article.url} for f in extracted.facts
+            ]
+            _log_event(
+                raw_article,
+                stage='extract_facts',
+                outcome='ok',
+                duration_ms=int((time.monotonic() - step1_start) * 1000),
+                detail=f'FactExtractor extracted {len(extracted_facts_list)} fact(s) from RawArticle #{raw_article.id}',
+            )
+
+            # Step 2: Reconcile new facts with the established timeline (preserving source URLs)
+            step2_start = time.monotonic()
+            existing_facts = list(matched_article.facts_timeline or [])
+            if existing_facts and extracted_facts_list:
+                reconciler = TimelineReconciler()
+                reconciled: FactExtractorOutput = reconciler.generate(
+                    (
+                        f'Existing Timeline & Context:\n{json.dumps(existing_facts[-40:])}\n\n'
+                        f'New Facts (from [{source_num}] {raw_article.url}):\n'
+                        f'{json.dumps(extracted_facts_list)}'
+                    ),
                     schema_model=FactExtractorOutput,
                 )
-                extracted_facts_list = [f.model_dump() for f in extracted.facts]
-                new_block = (
-                    f'New Facts (from [{source_num}] {raw_article.url}):\n'
-                    f'{extracted.model_dump_json()}'
+                reconciled_list = [
+                    {**f.model_dump(), 'source': f.source or raw_article.url}
+                    for f in reconciled.facts
+                ]
+                merged_timeline = normalize_facts_timeline(
+                    reconciled_list if reconciled_list else existing_facts + extracted_facts_list
+                )
+                _log_event(
+                    raw_article,
+                    stage='reconcile',
+                    outcome='ok',
+                    duration_ms=int((time.monotonic() - step2_start) * 1000),
+                    detail=f'TimelineReconciler produced {len(merged_timeline)} timeline item(s) for Cluster #{matched_article.cluster_id}',
                 )
             else:
-                new_block = (
-                    f'New Source Report [{source_num}] ({raw_article.url}):\n'
-                    f'Title: {title}\n{content[:2500]}'
-                )
+                merged_timeline = normalize_facts_timeline(existing_facts + extracted_facts_list)
 
-            existing_timeline_json = json.dumps(matched_article.facts_timeline or [])
-            if len(existing_timeline_json) > char_budget // 2:
-                existing_timeline_json = json.dumps((matched_article.facts_timeline or [])[-25:])
-
+            # Step 3: Synthesize comprehensive article from reconciled timeline + [n] provenance
+            step3_start = time.monotonic()
+            dated_block, context_block = format_tagged_facts(merged_timeline, all_urls)
             prompt = (
                 f'Current Story:\nHeadline: {matched_article.headline}\n'
                 f'{(matched_article.content or "")[:char_budget // 2]}\n\n'
                 f'Numbered Sources:\n{numbered_sources}\n\n'
-                f'Existing Facts Timeline:\n{existing_timeline_json}\n\n'
-                f'{new_block}'
+                f'Reconciled Chronological Timeline:\n{dated_block}\n\n'
+                f'Background & Context Facts:\n{context_block}\n\n'
+                f'Latest Source Excerpt ([{source_num}] {raw_article.url}):\n'
+                f'Title: {title}\n{content[:1200]}'
             )
             updated: LLMArticle = story_updater.generate(prompt, schema_model=LLMArticle)
-
-            merged_timeline = normalize_facts_timeline(
-                [f.model_dump() for f in updated.facts_timeline]
-                if updated.facts_timeline
-                else (matched_article.facts_timeline or []) + extracted_facts_list
-            )
+            if updated.facts_timeline and not extracted_facts_list:
+                merged_timeline = normalize_facts_timeline(
+                    [f.model_dump() for f in updated.facts_timeline]
+                )
 
             with transaction.atomic():
                 matched_article.headline = updated.title
@@ -393,7 +456,7 @@ def process_incoming_article(raw_article_id: int) -> None:
                 raw_article,
                 stage='llm',
                 outcome='ok',
-                duration_ms=int((time.monotonic() - start) * 1000),
+                duration_ms=int((time.monotonic() - step3_start) * 1000),
                 detail=f'StoryUpdater merged RawArticle #{raw_article.id} into Cluster #{matched_article.cluster_id}',
             )
         else:
@@ -453,6 +516,52 @@ def process_incoming_article(raw_article_id: int) -> None:
 def _merge_facts_timelines(facts_a: list, facts_b: list) -> list:
     """Union atomic facts timelines, infer missing timestamps, and sort chronologically."""
     return normalize_facts_timeline([*(facts_a or []), *(facts_b or [])])
+
+
+def merge_clusters_db(
+    target_art: SynthesizedArticle,
+    absorbed_articles: list[SynthesizedArticle],
+) -> tuple[list, list, dict]:
+    """
+    Canonical DB merge of absorbed_articles into target_art:
+    unions sources, facts_timeline, ClusterEntity rows, selects best lead_image,
+    and retires absorbed clusters as status='merged' with vectors deleted.
+    """
+    merged_sources = list(target_art.sources or [])
+    merged_timeline = list(target_art.facts_timeline or [])
+    best_image = target_art.lead_image or {}
+
+    for art_b in absorbed_articles:
+        merged_sources = list(dict.fromkeys([*merged_sources, *(art_b.sources or [])]))
+        merged_timeline = _merge_facts_timelines(merged_timeline, art_b.facts_timeline)
+        cand_img = art_b.lead_image or {}
+        if cand_img.get('url') and (
+            not best_image.get('url')
+            or (
+                best_image.get('is_representational')
+                and not cand_img.get('is_representational')
+            )
+        ):
+            best_image = cand_img
+
+    with transaction.atomic():
+        target_art.sources = merged_sources
+        target_art.facts_timeline = merged_timeline
+        if best_image:
+            target_art.lead_image = best_image
+        target_art.save(update_fields=['sources', 'facts_timeline', 'lead_image', 'updated_at'])
+
+        for art_b in absorbed_articles:
+            for ce in art_b.cluster.entities.all():
+                ClusterEntity.objects.get_or_create(
+                    cluster=target_art.cluster,
+                    entity=ce.entity,
+                    entity_type=ce.entity_type,
+                )
+            StoryCluster.objects.filter(pk=art_b.cluster_id).update(status='merged')
+            ArticleVector.objects.filter(article=art_b).delete()
+
+    return merged_sources, merged_timeline, best_image
 
 
 def compact_developing_clusters_core(
@@ -556,13 +665,11 @@ def compact_developing_clusters_core(
         )
 
         with transaction.atomic():
+            merged_sources, _, _ = merge_clusters_db(art_a, to_absorb)
             art_a.headline = res.title
             art_a.content = res.content
-            art_a.sources = merged_sources
             art_a.facts_timeline = final_timeline
             art_a.topics = _derive_topics(res.keywords, f'{res.title}\n{res.content}')
-            if best_image:
-                art_a.lead_image = best_image
             art_a.save()
             SynthesizedArticle.objects.filter(pk=art_a.pk).update(
                 search_vector=SearchVector('headline', 'content')
@@ -574,8 +681,6 @@ def compact_developing_clusters_core(
 
             for art_b in to_absorb:
                 absorbed_cluster_ids.add(art_b.cluster_id)
-                StoryCluster.objects.filter(pk=art_b.cluster_id).update(status='merged')
-                ArticleVector.objects.filter(article=art_b).delete()
                 merged_count += 1
 
         PipelineEvent.objects.create(

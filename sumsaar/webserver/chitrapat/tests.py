@@ -338,6 +338,9 @@ class APIEndpointTests(TestCase):
         )
         self.assertEqual(res_split.status_code, status.HTTP_200_OK)
         new_cid = res_split.data['new_cluster_id']
+        new_art = SynthesizedArticle.objects.get(cluster_id=new_cid)
+        new_art.facts_timeline = [{'entity': 'SplitFact', 'value': 'Moved fact', 'timestamp': '2026-12-27'}]
+        new_art.save(update_fields=['facts_timeline'])
 
         res_merge = self.client.post(
             f'/api/clusters/{self.cluster.id}/merge/',
@@ -346,6 +349,10 @@ class APIEndpointTests(TestCase):
         )
         self.assertEqual(res_merge.status_code, status.HTTP_200_OK)
         self.assertEqual(StoryCluster.objects.get(pk=new_cid).status, 'merged')
+        self.article.refresh_from_db()
+        self.assertTrue(
+            any(f.get('entity') == 'SplitFact' for f in self.article.facts_timeline)
+        )
 
     def test_auth_preferences_and_interactions(self):
         User.objects.create_user(username='reader1', password='secret123')
@@ -484,6 +491,19 @@ class PipelineAndSearchIntegrationTests(TestCase):
                 ),
             ),
             patch(
+                'sumsaar.pipeline.TimelineReconciler.generate',
+                return_value=FactExtractorOutput(
+                    facts=[
+                        FactItem(
+                            entity='Capacity',
+                            value='2.5 GW',
+                            source='https://example.com/update-2',
+                            conflict_resolved=True,
+                        )
+                    ]
+                ),
+            ),
+            patch(
                 'sumsaar.pipeline.StoryUpdater.generate',
                 return_value=LLMArticle(
                     title='State Raises Solar Tender to 2.5 GW',
@@ -500,6 +520,11 @@ class PipelineAndSearchIntegrationTests(TestCase):
         art.refresh_from_db()
         self.assertEqual(len(art.sources), 2)
         self.assertEqual(art.headline, 'State Raises Solar Tender to 2.5 GW')
+        self.assertTrue(art.facts_timeline[0]['conflict_resolved'])
+        self.assertEqual(art.facts_timeline[0]['source'], 'https://example.com/update-2')
+        self.assertTrue(PipelineEvent.objects.filter(stage='extract_facts', outcome='ok').exists())
+        self.assertTrue(PipelineEvent.objects.filter(stage='reconcile', outcome='ok').exists())
+        self.assertTrue(PipelineEvent.objects.filter(stage='llm', outcome='ok').exists())
 
     def test_archive_expired_raw_articles_task(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -984,4 +1009,80 @@ class ExpandedCoverageTests(TestCase):
         self.assertEqual(lat['llm']['samples'], 2)
         self.assertEqual(lat['llm']['max_ms'], 8200)
         self.assertGreaterEqual(lat['llm']['p95_ms'], lat['llm']['p50_ms'])
+
+    def test_source_content_mode_and_render_mode_hints(self):
+        from sumsaar.rss import _extract_entry_content_with_meta
+
+        self.client.force_authenticate(user=self.staff)
+        res_bad = self.client.post(
+            '/api/sources/',
+            {
+                'name': 'Bad Hint',
+                'url': 'https://example.com/bad-hint.xml',
+                'source_type': 'rss',
+                'config': {'content_mode': 'invalid_mode'},
+            },
+            format='json',
+        )
+        self.assertEqual(res_bad.status_code, status.HTTP_400_BAD_REQUEST)
+
+        res_ok = self.client.post(
+            '/api/sources/',
+            {
+                'name': 'Legacy Title Feed',
+                'url': 'https://example.com/legacy.xml',
+                'source_type': 'rss',
+                'config': {'feed_type': 'title', 'render_mode': 'js'},
+            },
+            format='json',
+        )
+        self.assertEqual(res_ok.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(res_ok.data['config']['content_mode'], 'blurb')
+        self.assertEqual(res_ok.data['config']['render_mode'], 'js')
+
+        with patch('sumsaar.rss.scrape_with_playwright', return_value=('<html/>', 'JS body')) as pw_mock:
+            _, text, used_pw = _extract_entry_content_with_meta(
+                'https://example.com/a',
+                '<p>' + ('A' * 400) + '</p>',
+                content_mode='blurb',
+                render_mode='js',
+            )
+            self.assertTrue(used_pw)
+            self.assertEqual(text, 'JS body')
+            pw_mock.assert_called_once()
+
+        with patch('sumsaar.rss.trafilatura.fetch_url') as tf_mock:
+            _, text_full, _ = _extract_entry_content_with_meta(
+                'https://example.com/b',
+                '<p>Short full RSS story.</p>',
+                content_mode='full',
+                render_mode='ssr',
+            )
+            self.assertEqual(text_full, 'Short full RSS story.')
+            tf_mock.assert_not_called()
+
+    def test_format_tagged_facts_and_context_split(self):
+        from sumsaar.pipeline import format_tagged_facts
+
+        facts = [
+            {
+                'entity': 'Treaty',
+                'value': 'Extradition treaty excludes political offenses.',
+                'timestamp': '',
+                'source': 'https://example.com/a',
+                'conflict_resolved': False,
+            },
+            {
+                'entity': 'Arrival',
+                'value': 'Delegation arrived in Dhaka.',
+                'timestamp': '2026-12-26',
+                'source': 'https://example.com/b',
+                'conflict_resolved': True,
+            },
+        ]
+        dated_block, context_block = format_tagged_facts(
+            facts, ['https://example.com/a', 'https://example.com/b']
+        )
+        self.assertIn('[2026-12-26] [2] Arrival: Delegation arrived in Dhaka. (updated)', dated_block)
+        self.assertIn('[1] Treaty: Extradition treaty excludes political offenses.', context_block)
 
