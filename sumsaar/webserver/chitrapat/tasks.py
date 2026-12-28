@@ -1,5 +1,6 @@
 from datetime import timedelta
 import logging
+import time
 
 from celery import shared_task
 from django.utils import timezone
@@ -91,6 +92,7 @@ def archive_expired_raw_articles():
     cutoff = timezone.now() - timedelta(days=days)
 
     storage = get_storage_backend()
+    start = time.monotonic()
     expired = RawArticle.objects.filter(is_archived=False, fetched_at__lt=cutoff).order_by('id')
     archived_count = 0
     batch = []
@@ -121,6 +123,7 @@ def archive_expired_raw_articles():
     PipelineEvent.objects.create(
         stage='archive',
         outcome='ok',
+        duration_ms=int((time.monotonic() - start) * 1000),
         detail=f'Archived {archived_count} RawArticles older than {days} days.',
     )
     return archived_count

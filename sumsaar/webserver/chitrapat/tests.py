@@ -949,3 +949,36 @@ class ExpandedCoverageTests(TestCase):
             with trace_span('noop_span', {'k': 'v'}) as span:
                 self.assertIsNone(span)
 
+    def test_articles_filter_by_cluster_id_and_status(self):
+        settled_cluster = StoryCluster.objects.create(title='Settled Story', status='settled')
+        SynthesizedArticle.objects.create(
+            cluster=settled_cluster,
+            headline='Settled Headline',
+            content='Settled body.',
+        )
+        res_id = self.client.get(f'/api/articles/?q=%23{settled_cluster.id}')
+        self.assertEqual(res_id.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_id.data['count'], 1)
+        self.assertEqual(res_id.data['results'][0]['cluster_id'], settled_cluster.id)
+
+        res_status = self.client.get('/api/articles/?status=settled')
+        self.assertEqual(res_status.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_status.data['count'], 1)
+        self.assertEqual(res_status.data['results'][0]['status'], 'settled')
+
+    def test_pipeline_overview_stage_latencies(self):
+        from chitrapat.models import PipelineEvent
+
+        self.client.force_authenticate(user=self.staff)
+        PipelineEvent.objects.create(stage='cluster', outcome='ok', duration_ms=120)
+        PipelineEvent.objects.create(stage='llm', outcome='ok', duration_ms=4200)
+        PipelineEvent.objects.create(stage='llm', outcome='ok', duration_ms=8200)
+
+        res = self.client.get('/api/pipeline/')
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        lat = res.data['stage_latencies_24h']
+        self.assertEqual(lat['cluster']['avg_ms'], 120)
+        self.assertEqual(lat['llm']['samples'], 2)
+        self.assertEqual(lat['llm']['max_ms'], 8200)
+        self.assertGreaterEqual(lat['llm']['p95_ms'], lat['llm']['p50_ms'])
+

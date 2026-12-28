@@ -284,7 +284,20 @@ def process_incoming_article(raw_article_id: int) -> None:
     text_for_embedding = f'{title}\n{content}'
     embedding = embed_text(text_for_embedding)
     matched_vector = _find_matching_article(title, content, embedding)
+    cluster_ms = int((time.monotonic() - start) * 1000)
+    _log_event(
+        raw_article,
+        stage='cluster',
+        outcome='ok',
+        duration_ms=cluster_ms,
+        detail=(
+            f'Matched Cluster #{matched_vector.article.cluster_id}'
+            if matched_vector
+            else f'No match; creating new cluster for RawArticle #{raw_article_id}'
+        ),
+    )
 
+    start = time.monotonic()
     init_llm_telemetry()
     stack = ExitStack()
     try:
@@ -518,6 +531,7 @@ def compact_developing_clusters_core(
             ):
                 best_image = cand_img
 
+        compact_start = time.monotonic()
         raw_by_url = {
             r.url: r for r in RawArticle.objects.filter(url__in=merged_sources).order_by('fetched_at')
         }
@@ -567,6 +581,7 @@ def compact_developing_clusters_core(
         PipelineEvent.objects.create(
             stage='cluster',
             outcome='ok',
+            duration_ms=int((time.monotonic() - compact_start) * 1000),
             detail=(
                 f'Compacted {len(to_absorb)} duplicate cluster(s) into '
                 f'Cluster #{art_a.cluster_id} ({len(merged_sources)} sources)'

@@ -6,7 +6,7 @@ import urllib.request
 
 from celery import current_app as celery_app
 from django.conf import settings
-from django.db.models import Count, Q
+from django.db.models import Aggregate, Avg, Count, FloatField, Max, Q
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django_celery_beat.models import CrontabSchedule, PeriodicTask
@@ -107,6 +107,13 @@ def _probe_llm_hardware(base_url: str, model_name: str) -> dict:
 _OVERVIEW_PROBE_CACHE: dict = {'ts': 0.0, 'queues': None, 'llm_probe': None}
 
 
+class _PercentileCont(Aggregate):
+    function = 'percentile_cont'
+    name = 'percentile_cont'
+    output_field = FloatField()
+    template = '%(function)s(%(percentile)s) WITHIN GROUP (ORDER BY %(expressions)s)'
+
+
 class PipelineOverviewView(APIView):
     """Return high-level pipeline telemetry counts and 24h stage breakdown."""
 
@@ -123,6 +130,27 @@ class PipelineOverviewView(APIView):
             .values('stage', 'outcome')
             .annotate(total=Count('id'))
         )
+        latency_rows = (
+            PipelineEvent.objects.filter(created_at__gte=since_24h, duration_ms__isnull=False)
+            .values('stage')
+            .annotate(
+                samples=Count('id'),
+                avg_ms=Avg('duration_ms'),
+                p50_ms=_PercentileCont('duration_ms', percentile=0.5),
+                p95_ms=_PercentileCont('duration_ms', percentile=0.95),
+                max_ms=Max('duration_ms'),
+            )
+        )
+        stage_latencies_24h = {
+            row['stage']: {
+                'samples': row['samples'],
+                'avg_ms': int(round(row['avg_ms'] or 0)),
+                'p50_ms': int(round(row['p50_ms'] or 0)),
+                'p95_ms': int(round(row['p95_ms'] or 0)),
+                'max_ms': int(round(row['max_ms'] or 0)),
+            }
+            for row in latency_rows
+        }
         now_mono = time.monotonic()
         if (
             _OVERVIEW_PROBE_CACHE['queues'] is not None
@@ -176,6 +204,7 @@ class PipelineOverviewView(APIView):
                 'clusters_by_status': cluster_counts,
                 'recent_events': PipelineEvent.objects.count(),
                 'stage_breakdown_24h': list(stage_rows),
+                'stage_latencies_24h': stage_latencies_24h,
                 'queues': queues,
                 'hardware_and_models': {
                     'embedder': f'{EMBEDDING_MODEL} (ONNX)',

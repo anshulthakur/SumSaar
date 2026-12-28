@@ -55,10 +55,17 @@ class SynthesizedArticleListView(generics.ListAPIView):
         )
         q = (self.request.query_params.get('q') or '').strip()
         if q:
-            qs = qs.filter(
+            q_num = q.lstrip('#').strip()
+            q_filter = (
                 Q(search_vector=SearchQuery(q, search_type='websearch'))
                 | Q(search_vector__isnull=True, headline__icontains=q)
             )
+            if q_num.isdigit():
+                q_filter |= Q(cluster_id=int(q_num))
+            qs = qs.filter(q_filter)
+        status_param = (self.request.query_params.get('status') or '').strip().lower()
+        if status_param and status_param != 'all':
+            qs = qs.filter(cluster__status=status_param)
         topic = (self.request.query_params.get('topic') or '').strip()
         if topic:
             qs = qs.filter(

@@ -1,4 +1,5 @@
 import { Badge, Button, Card, Col, ProgressBar, Row, Table } from 'react-bootstrap';
+import { formatDuration } from '../../utils/formatters';
 
 export default function OpsOverviewTab({ liveOverview, beatConfigs = [], knobs = null }) {
   const hw = liveOverview?.hardware_and_models;
@@ -17,7 +18,8 @@ export default function OpsOverviewTab({ liveOverview, beatConfigs = [], knobs =
     enabled: Boolean(b.enabled),
   }));
 
-  const stageRows = ['fetch', 'extract', 'cluster', 'llm'].map((stageName) => {
+  const latencies = liveOverview?.stage_latencies_24h || {};
+  const stageRows = ['fetch', 'extract', 'cluster', 'llm', 'archive'].map((stageName) => {
     const rows = (liveOverview?.stage_breakdown_24h || []).filter(
       (r) => r.stage === stageName
     );
@@ -27,13 +29,22 @@ export default function OpsOverviewTab({ liveOverview, beatConfigs = [], knobs =
     const errors = rows
       .filter((r) => r.outcome !== 'ok')
       .reduce((acc, r) => acc + r.total, 0);
+    const lat = latencies[stageName] || {};
     return {
       stage: stageName.toUpperCase(),
       ok,
       errors,
-      note: rows.length === 0 ? 'No events in last 24h' : 'Live from PipelineEvent',
+      samples: lat.samples || 0,
+      avg_ms: lat.avg_ms || 0,
+      p95_ms: lat.p95_ms || 0,
+      max_ms: lat.max_ms || 0,
+      note: rows.length === 0 ? 'No events in last 24h' : `${lat.samples || 0} timed runs`,
     };
   });
+  const bottleneckStage = stageRows.reduce(
+    (best, cur) => ((cur.p95_ms || cur.avg_ms) > (best?.p95_ms || best?.avg_ms || 0) ? cur : best),
+    null
+  );
 
   return (
     <>
@@ -237,7 +248,7 @@ export default function OpsOverviewTab({ liveOverview, beatConfigs = [], knobs =
           <Card className="sumsaar-surface rounded-3">
             <Card.Body>
               <Card.Title className="h6 fw-bold mb-3">
-                24h Pipeline Stage Health & Error Counters
+                24h Pipeline Stage Health & Latency Bottlenecks
               </Card.Title>
               <Table responsive hover size="sm" className="align-middle mb-0">
                 <thead>
@@ -245,27 +256,46 @@ export default function OpsOverviewTab({ liveOverview, beatConfigs = [], knobs =
                     <th>Stage</th>
                     <th>Succeeded</th>
                     <th>Errors / Drops</th>
-                    <th>Breakdown</th>
+                    <th>Avg</th>
+                    <th>P95</th>
+                    <th>Max</th>
+                    <th>Notes</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {stageRows.map((row) => (
-                    <tr key={row.stage}>
-                      <td className="fw-semibold small">{row.stage}</td>
-                      <td>
-                        <Badge bg="success">{row.ok}</Badge>
-                      </td>
-                      <td>
-                        <Badge
-                          bg={row.errors > 10 ? 'warning' : 'secondary'}
-                          text={row.errors > 10 ? 'dark' : undefined}
-                        >
-                          {row.errors}
-                        </Badge>
-                      </td>
-                      <td className="small sumsaar-muted">{row.note}</td>
-                    </tr>
-                  ))}
+                  {stageRows.map((row) => {
+                    const isBottleneck =
+                      bottleneckStage &&
+                      bottleneckStage.stage === row.stage &&
+                      (row.p95_ms || row.avg_ms) > 0;
+                    return (
+                      <tr key={row.stage}>
+                        <td className="fw-semibold small">
+                          {row.stage}
+                          {isBottleneck && (
+                            <Badge bg="warning" text="dark" className="ms-2">
+                              Bottleneck
+                            </Badge>
+                          )}
+                        </td>
+                        <td>
+                          <Badge bg="success">{row.ok}</Badge>
+                        </td>
+                        <td>
+                          <Badge
+                            bg={row.errors > 10 ? 'warning' : 'secondary'}
+                            text={row.errors > 10 ? 'dark' : undefined}
+                          >
+                            {row.errors}
+                          </Badge>
+                        </td>
+                        <td className="small text-nowrap">{formatDuration(row.avg_ms)}</td>
+                        <td className="small text-nowrap fw-semibold">{formatDuration(row.p95_ms)}</td>
+                        <td className="small text-nowrap">{formatDuration(row.max_ms)}</td>
+                        <td className="small sumsaar-muted">{row.note}</td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </Table>
             </Card.Body>

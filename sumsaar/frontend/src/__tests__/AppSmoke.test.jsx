@@ -674,7 +674,10 @@ describe('Section J Expanded Frontend Coverage', () => {
           clusters_by_status: { developing: 2, settled: 3 },
           synthesized_articles: 5,
           queues: [],
-          stage_breakdown_24h: [],
+          stage_breakdown_24h: [{ stage: 'llm', outcome: 'ok', total: 2 }],
+          stage_latencies_24h: {
+            llm: { samples: 2, avg_ms: 4200, p50_ms: 4000, p95_ms: 8200, max_ms: 8200 },
+          },
           hardware_and_models: {
             embedder: 'bge-small',
             reranker: 'bge-reranker',

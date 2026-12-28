@@ -29,7 +29,7 @@ def _get_pooled_client(base_url: str, api_key: str) -> OpenAI:
     with _client_lock:
         client = _client_pool.get(key)
         if client is None:
-            client = OpenAI(base_url=base_url, api_key=api_key, timeout=300)
+            client = OpenAI(base_url=base_url, api_key=api_key, timeout=300, max_retries=0)
             _client_pool[key] = client
         return client
 
@@ -57,6 +57,7 @@ class LLM:
     """Base OpenAI-SDK client with per-role endpoint overrides and structured JSON output."""
 
     role_name: str = 'Default'
+    max_tokens: int | None = None
 
     def __init__(self, base_url=None, api_key=None, model=None, reasoning_level=None):
         role_overrides = get_runtime_config('LLM_ROLE_OVERRIDES', LLM_ROLE_OVERRIDES)
@@ -71,6 +72,8 @@ class LLM:
         default_model = get_runtime_config('SUMMARY_LLM', SUMMARY_LLM)
         default_reasoning = get_runtime_config('LLM_REASONING_LEVEL', LLM_REASONING_LEVEL)
         self.num_ctx = int(get_runtime_config('LLM_NUM_CTX', LLM_NUM_CTX))
+        override_max = override.get('max_tokens')
+        self.max_tokens = int(override_max) if override_max else self.max_tokens
         self.model = model or override.get('model') or default_model
         self.reasoning_level = str(
             reasoning_level or override.get('reasoning') or default_reasoning
@@ -94,8 +97,8 @@ class LLM:
             'keep_alive': '10m',
             'options': {
                 'num_ctx': self.num_ctx,
-                'repeat_last_n': 64,
-                'repeat_penalty': 1.05,
+                'repeat_last_n': 128,
+                'repeat_penalty': 1.12,
             },
         }
         # Ollama / Qwen3.5 thinking toggle: disable thinking when reasoning is off
@@ -121,11 +124,15 @@ class LLM:
             'top_p': 0.85,
             'seed': 0,
         }
+        if self.max_tokens is not None:
+            kwargs['max_tokens'] = self.max_tokens
         if self._is_ollama:
             kwargs['extra_body'] = self._build_extra_body()
 
         if self.reasoning_level in ('low', 'medium'):
             kwargs['reasoning_effort'] = self.reasoning_level
+        elif self.reasoning_level == 'off':
+            kwargs['reasoning_effort'] = 'none'
 
         if schema_model is not None:
             kwargs['response_format'] = {
@@ -152,6 +159,13 @@ class LLM:
                 f'LLM {self.role_name} returned empty content (finish_reason={choice.finish_reason})'
             )
         raw_content = self.clean_control_chars(raw_content)
+        if not raw_content.strip():
+            logger.error(
+                'LLM %s returned blank content (finish_reason=%s, usage=%s)',
+                self.role_name,
+                choice.finish_reason,
+                getattr(response, 'usage', None),
+            )
         if schema_model is not None:
             return schema_model.model_validate_json(raw_content)
         return raw_content

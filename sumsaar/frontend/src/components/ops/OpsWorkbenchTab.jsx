@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Badge, Button, ButtonGroup, Card, Col, Form, Modal, Pagination, Row } from 'react-bootstrap';
 import { formatRelativeTime } from '../../utils/formatters';
+import { mapArticle } from '../../utils/mappers';
 import ClusterGraph from '../ClusterGraph';
 
 export default function OpsWorkbenchTab({
@@ -24,16 +25,54 @@ export default function OpsWorkbenchTab({
   const [clusterSort, setClusterSort] = useState('newest');
   const [clusterStatusFilter, setClusterStatusFilter] = useState('all');
   const [clusterPage, setClusterPage] = useState(1);
+  const [serverClusters, setServerClusters] = useState(null);
+  const [serverTotal, setServerTotal] = useState(0);
   const [showAddToCluster, setShowAddToCluster] = useState(false);
   const [showSplitMerge, setShowSplitMerge] = useState(false);
   const [splitUrls, setSplitUrls] = useState([]);
   const [mergeSourceId, setMergeSourceId] = useState('');
 
   const CLUSTERS_PER_PAGE = 6;
-  const selectedStory = stories.find((s) => s.cluster_id === selectedClusterId) || stories[0];
+
+  useEffect(() => {
+    if (!apiConnected || !api?.getArticles) {
+      setServerClusters(null);
+      return;
+    }
+    let active = true;
+    const sortMap = {
+      newest: 'newest',
+      oldest: 'oldest',
+      updated: 'last_modified',
+      sources: 'sources',
+    };
+    const timer = setTimeout(() => {
+      api
+        .getArticles({
+          page: clusterPage,
+          page_size: CLUSTERS_PER_PAGE,
+          sort: sortMap[clusterSort] || 'newest',
+          status: clusterStatusFilter !== 'all' ? clusterStatusFilter : '',
+          q: clusterSearch.trim(),
+        })
+        .then((res) => {
+          if (!active) return;
+          const list = Array.isArray(res) ? res : res?.results || [];
+          setServerClusters(list.map(mapArticle));
+          setServerTotal(Array.isArray(res) ? list.length : res?.count ?? list.length);
+        })
+        .catch(() => {
+          if (active) setServerClusters(null);
+        });
+    }, 200);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [apiConnected, clusterPage, clusterSort, clusterStatusFilter, clusterSearch]);
 
   const q = clusterSearch.trim().toLowerCase();
-  const filteredClusters = stories
+  const localFilteredClusters = stories
     .filter((s) => {
       if (clusterStatusFilter !== 'all' && s.status !== clusterStatusFilter) return false;
       if (!q) return true;
@@ -50,12 +89,20 @@ export default function OpsWorkbenchTab({
       }
       return (b.cluster_id || 0) - (a.cluster_id || 0);
     });
-  const totalClusterPages = Math.max(1, Math.ceil(filteredClusters.length / CLUSTERS_PER_PAGE));
+
+  const usingServer = serverClusters !== null;
+  const totalClustersCount = usingServer ? serverTotal : localFilteredClusters.length;
+  const totalClusterPages = Math.max(1, Math.ceil(totalClustersCount / CLUSTERS_PER_PAGE));
   const safeClusterPage = Math.min(clusterPage, totalClusterPages);
-  const pagedClusters = filteredClusters.slice(
-    (safeClusterPage - 1) * CLUSTERS_PER_PAGE,
-    safeClusterPage * CLUSTERS_PER_PAGE
-  );
+  const pagedClusters = usingServer
+    ? serverClusters
+    : localFilteredClusters.slice(
+        (safeClusterPage - 1) * CLUSTERS_PER_PAGE,
+        safeClusterPage * CLUSTERS_PER_PAGE
+      );
+  const activePool = usingServer ? [...serverClusters, ...stories] : localFilteredClusters;
+  const selectedStory =
+    activePool.find((s) => s.cluster_id === selectedClusterId) || pagedClusters[0] || stories[0];
 
   return (
     <>
@@ -115,7 +162,7 @@ export default function OpsWorkbenchTab({
             <Card.Body>
               <div className="d-flex justify-content-between align-items-center mb-2">
                 <Card.Title className="h6 fw-bold mb-0">
-                  Story Clusters ({filteredClusters.length})
+                  Story Clusters ({totalClustersCount})
                 </Card.Title>
               </div>
               <Form.Control
