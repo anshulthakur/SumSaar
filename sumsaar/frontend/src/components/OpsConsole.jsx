@@ -140,7 +140,11 @@ export default function OpsConsole({
       }
     };
     loadOps();
-    const timer = setInterval(loadOps, 15000);
+    const timer = setInterval(() => {
+      if (typeof document === 'undefined' || !document.hidden) {
+        loadOps();
+      }
+    }, 15000);
     return () => {
       active = false;
       clearInterval(timer);
@@ -253,7 +257,13 @@ export default function OpsConsole({
         </Alert>
       )}
 
-      <Tabs activeKey={activeTab} onSelect={(k) => onSelectTab?.(k || 'overview')} className="mb-3">
+      <Tabs
+        activeKey={activeTab}
+        onSelect={(k) => onSelectTab?.(k || 'overview')}
+        className="mb-3"
+        mountOnEnter
+        unmountOnExit
+      >
         <Tab eventKey="overview" title="Pipeline Overview">
           <OpsOverviewTab
             liveOverview={liveOverview}

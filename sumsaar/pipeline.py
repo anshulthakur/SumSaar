@@ -64,6 +64,46 @@ from sumsaar.timeline import (
 logger = logging.getLogger(__name__)
 
 
+def _pick_better_lead_image(current: dict | None, candidate: dict | None) -> dict:
+    """Prefer a non-representational image with a URL over a representational or empty one."""
+    cur = current or {}
+    cand = candidate or {}
+    if cand.get('url') and (
+        not cur.get('url')
+        or (cur.get('is_representational') and not cand.get('is_representational'))
+    ):
+        return cand
+    return cur
+
+
+def _refresh_derived_article_indexes(
+    article: SynthesizedArticle,
+    cluster: StoryCluster,
+    text: str,
+    embedding: list[float] | None = None,
+    vec_obj: ArticleVector | None = None,
+) -> None:
+    """Update search_vector, ArticleVector, and ClusterEntity rows for a synthesized article."""
+    SynthesizedArticle.objects.filter(pk=article.pk).update(
+        search_vector=SearchVector('headline', 'content')
+    )
+    emb = embedding if embedding is not None else embed_text(text)
+    if vec_obj is not None:
+        vec_obj.embedding = emb
+        vec_obj.embedding_model = EMBEDDING_MODEL
+        vec_obj.save(update_fields=['embedding', 'embedding_model'])
+    else:
+        vec, created = ArticleVector.objects.get_or_create(
+            article=article,
+            defaults={'embedding_model': EMBEDDING_MODEL, 'embedding': emb},
+        )
+        if not created:
+            vec.embedding = emb
+            vec.embedding_model = EMBEDDING_MODEL
+            vec.save(update_fields=['embedding', 'embedding_model'])
+    _sync_cluster_entities(cluster, text)
+
+
 def _sync_cluster_entities(cluster: StoryCluster, text: str) -> None:
     """Persist deduplicated spaCy NER entities onto ClusterEntity."""
     for entity, entity_type in extract_entities(text):
@@ -190,7 +230,7 @@ def _with_tldr(tldr: str, content: str) -> str:
 
 def resynthesize_cluster_article(cluster: StoryCluster, summarizer: Summarizer | None = None) -> bool:
     """Re-synthesize a cluster from primary RawArticles + facts_timeline and refresh all derived indexes."""
-    article = cluster.articles.first()
+    article = next(iter(cluster.articles.all()), None)
     if not article or (not article.facts_timeline and not article.sources):
         return False
 
@@ -229,20 +269,7 @@ def resynthesize_cluster_article(cluster: StoryCluster, summarizer: Summarizer |
             article.topics = derived_topics
         article.facts_timeline = updated_timeline
         article.save()
-        SynthesizedArticle.objects.filter(pk=article.pk).update(
-            search_vector=SearchVector('headline', 'content')
-        )
-        vec, _ = ArticleVector.objects.get_or_create(
-            article=article,
-            defaults={
-                'embedding_model': EMBEDDING_MODEL,
-                'embedding': embed_text(f'{res.title}\n{res.content}'),
-            },
-        )
-        vec.embedding = embed_text(f'{res.title}\n{res.content}')
-        vec.embedding_model = EMBEDDING_MODEL
-        vec.save(update_fields=['embedding', 'embedding_model'])
-        _sync_cluster_entities(cluster, f'{res.title}\n{res.content}')
+        _refresh_derived_article_indexes(article, cluster, f'{res.title}\n{res.content}')
         cluster.save(update_fields=['last_updated'])
     return True
 
@@ -524,15 +551,9 @@ def process_incoming_article(raw_article_id: int) -> None:
                 )
                 if derived_topics:
                     matched_article.topics = derived_topics
-                incoming_img = _extract_lead_image_payload(raw_article)
-                if incoming_img and (
-                    not (matched_article.lead_image or {}).get('url')
-                    or (
-                        matched_article.lead_image.get('is_representational')
-                        and not incoming_img.get('is_representational')
-                    )
-                ):
-                    matched_article.lead_image = incoming_img
+                matched_article.lead_image = _pick_better_lead_image(
+                    matched_article.lead_image, _extract_lead_image_payload(raw_article)
+                )
                 matched_article.facts_timeline = merged_timeline
                 if extracted.primary_countries:
                     matched_article.countries = normalize_countries_list(
@@ -541,15 +562,12 @@ def process_incoming_article(raw_article_id: int) -> None:
                 if raw_article.url not in matched_article.sources:
                     matched_article.sources = [*matched_article.sources, raw_article.url]
                 matched_article.save()
-                SynthesizedArticle.objects.filter(pk=matched_article.pk).update(
-                    search_vector=SearchVector('headline', 'content')
+                _refresh_derived_article_indexes(
+                    matched_article,
+                    matched_article.cluster,
+                    f'{updated.title}\n{updated.content}',
+                    vec_obj=matched_vector,
                 )
-
-                matched_vector.embedding = embed_text(f'{updated.title}\n{updated.content}')
-                matched_vector.embedding_model = EMBEDDING_MODEL
-                matched_vector.save(update_fields=['embedding', 'embedding_model'])
-
-                _sync_cluster_entities(matched_article.cluster, f'{updated.title}\n{updated.content}')
                 if matched_article.cluster.status in ('settled', 'archived'):
                     matched_article.cluster.status = 'developing'
                     matched_article.cluster.save(update_fields=['status', 'last_updated'])
@@ -623,15 +641,12 @@ def process_incoming_article(raw_article_id: int) -> None:
                     sources=[raw_article.url],
                     facts_timeline=timeline,
                 )
-                SynthesizedArticle.objects.filter(pk=new_article.pk).update(
-                    search_vector=SearchVector('headline', 'content')
-                )
-                ArticleVector.objects.create(
-                    article=new_article,
-                    embedding_model=EMBEDDING_MODEL,
+                _refresh_derived_article_indexes(
+                    new_article,
+                    cluster,
+                    f'{article_title}\n{article_body}',
                     embedding=embedding,
                 )
-                _sync_cluster_entities(cluster, f'{article_title}\n{article_body}')
 
             _log_event(
                 raw_article,
@@ -792,15 +807,7 @@ def merge_clusters_db(
     for art_b in absorbed_articles:
         merged_sources = list(dict.fromkeys([*merged_sources, *(art_b.sources or [])]))
         merged_timeline = _merge_facts_timelines(merged_timeline, art_b.facts_timeline)
-        cand_img = art_b.lead_image or {}
-        if cand_img.get('url') and (
-            not best_image.get('url')
-            or (
-                best_image.get('is_representational')
-                and not cand_img.get('is_representational')
-            )
-        ):
-            best_image = cand_img
+        best_image = _pick_better_lead_image(best_image, art_b.lead_image)
 
     with transaction.atomic():
         target_art.sources = merged_sources
@@ -862,6 +869,7 @@ def compact_developing_clusters_core(
 
         to_absorb = []
         text_a = f'{art_a.headline}\n{art_a.content}'
+        ents_a = None
         for vec_b in neighbors:
             art_b = vec_b.article
             text_b = f'{art_b.headline}\n{art_b.content}'
@@ -870,7 +878,8 @@ def compact_developing_clusters_core(
             )
             if not matched and diag.get('reason') == 'location_conflict':
                 # Allow cross-angle compaction if entity overlap is strong (e.g. same person/org)
-                ents_a = {e for e, _ in extract_entities(text_a)}
+                if ents_a is None:
+                    ents_a = {e for e, _ in extract_entities(text_a)}
                 ents_b = {e for e, _ in extract_entities(text_b)}
                 union = ents_a | ents_b
                 jaccard = len(ents_a & ents_b) / len(union) if union else 0.0
@@ -881,22 +890,10 @@ def compact_developing_clusters_core(
         if not to_absorb:
             continue
 
-        merged_sources = list(art_a.sources or [])
+        merged_sources = list(dict.fromkeys([*(art_a.sources or []), *(u for b in to_absorb for u in (b.sources or []))]))
         merged_timeline = list(art_a.facts_timeline or [])
-        best_image = art_a.lead_image or {}
-
         for art_b in to_absorb:
-            merged_sources = list(dict.fromkeys([*merged_sources, *(art_b.sources or [])]))
             merged_timeline = _merge_facts_timelines(merged_timeline, art_b.facts_timeline)
-            cand_img = art_b.lead_image or {}
-            if cand_img.get('url') and (
-                not best_image.get('url')
-                or (
-                    best_image.get('is_representational')
-                    and not cand_img.get('is_representational')
-                )
-            ):
-                best_image = cand_img
 
         compact_start = time.monotonic()
         raw_by_url = {
@@ -930,12 +927,9 @@ def compact_developing_clusters_core(
             art_a.facts_timeline = final_timeline
             art_a.topics = _derive_topics(res.keywords, f'{res.title}\n{res.content}')
             art_a.save()
-            SynthesizedArticle.objects.filter(pk=art_a.pk).update(
-                search_vector=SearchVector('headline', 'content')
+            _refresh_derived_article_indexes(
+                art_a, art_a.cluster, f'{res.title}\n{res.content}', vec_obj=vec_a
             )
-            vec_a.embedding = embed_text(f'{res.title}\n{res.content}')
-            vec_a.save(update_fields=['embedding'])
-            _sync_cluster_entities(art_a.cluster, f'{res.title}\n{res.content}')
             art_a.cluster.save(update_fields=['last_updated'])
 
             for art_b in to_absorb:

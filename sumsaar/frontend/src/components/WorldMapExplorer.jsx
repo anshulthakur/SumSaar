@@ -1,26 +1,85 @@
-import { useEffect, useMemo, useState } from 'react';
-import {
-  Badge,
-  Button,
-  ButtonGroup,
-  Card,
-  Col,
-  Form,
-  Row,
-  Spinner,
-} from 'react-bootstrap';
+import { memo, useEffect, useMemo, useState } from 'react';
+import { Button, ButtonGroup, Card, Form, Spinner } from 'react-bootstrap';
 import { geoNaturalEarth1, geoPath } from 'd3-geo';
 import { feature } from 'topojson-client';
 import worldAtlas from 'world-atlas/countries-110m.json';
+import { ARTICLE_SORT_OPTIONS } from '../constants/preferences';
 import { trackEvent } from '../utils/analytics';
 import { mapArticle } from '../utils/mappers';
-import { ListFilterBar, ListPaginationBar } from './ListToolbar';
+import { ListFilterBar } from './ListToolbar';
+import StoryGrid from './StoryGrid';
 
 const SVG_WIDTH = 900;
 const SVG_HEIGHT = 440;
 const MAP_PAGE_SIZE = 20;
 
-export default function WorldMapExplorer({ api, apiConnected, onSelectStory, onBack }) {
+const WorldMapSvg = memo(function WorldMapSvg({
+  features,
+  statsByNumericId,
+  selectedCountries,
+  zoom,
+  pan,
+  onCountryClick,
+  onHoverCountry,
+}) {
+  return (
+    <svg
+      viewBox={`0 0 ${SVG_WIDTH} ${SVG_HEIGHT}`}
+      className="w-100 d-block"
+      style={{ maxHeight: '460px' }}
+      role="img"
+      aria-label="Interactive world news map"
+    >
+      <g
+        transform={`translate(${pan.x + (SVG_WIDTH * (1 - zoom)) / 2}, ${
+          pan.y + (SVG_HEIGHT * (1 - zoom)) / 2
+        }) scale(${zoom})`}
+      >
+        {features.map((geo) => {
+          const stat = statsByNumericId[geo.numId];
+          const isSelected = Boolean(stat && selectedCountries.includes(stat.code));
+          const hasStories = Boolean(stat && stat.count > 0);
+          return (
+            <path
+              key={geo.key}
+              d={geo.d}
+              data-country-code={stat?.code || ''}
+              aria-label={stat ? `${stat.name} (${stat.count})` : geo.name}
+              onClick={(e) => onCountryClick(e, geo)}
+              onMouseEnter={() => {
+                if (stat) onHoverCountry(stat);
+              }}
+              onMouseLeave={() => onHoverCountry(null)}
+              style={{
+                cursor: hasStories ? 'pointer' : 'default',
+                fill: isSelected
+                  ? 'var(--accent-color)'
+                  : hasStories
+                  ? 'rgba(13, 110, 253, 0.38)'
+                  : 'var(--panel-bg)',
+                stroke: 'var(--panel-border)',
+                strokeWidth: isSelected ? 1.2 / zoom : 0.6 / zoom,
+                transition: 'fill 0.15s ease',
+              }}
+            />
+          );
+        })}
+      </g>
+    </svg>
+  );
+});
+
+export default function WorldMapExplorer({
+  api,
+  apiConnected,
+  isAdmin = false,
+  onSelectStory,
+  onToggleLike,
+  onToggleDownvote,
+  onToggleBookmark,
+  onToggleFollowStory,
+  onBack,
+}) {
   const [countryStats, setCountryStats] = useState([]);
   const [selectedCountries, setSelectedCountries] = useState([]);
   const [countriesMode, setCountriesMode] = useState('any');
@@ -42,10 +101,20 @@ export default function WorldMapExplorer({ api, apiConnected, onSelectStory, onB
   const [dateTo, setDateTo] = useState('');
   const [loadingStories, setLoadingStories] = useState(false);
 
-  const { features, pathGen } = useMemo(() => {
+  const features = useMemo(() => {
     const fc = feature(worldAtlas, worldAtlas.objects.countries);
     const projection = geoNaturalEarth1().fitSize([SVG_WIDTH, SVG_HEIGHT], fc);
-    return { features: fc.features || [], pathGen: geoPath(projection) };
+    const pathGen = geoPath(projection);
+    return (fc.features || []).map((geo, idx) => {
+      const d = pathGen(geo) || '';
+      return {
+        id: geo.id,
+        numId: String(geo.id || '').padStart(3, '0'),
+        name: geo.properties?.name || 'Region',
+        key: geo.id || geo.properties?.name || `geo-${idx}`,
+        d,
+      };
+    });
   }, []);
 
   useEffect(() => {
@@ -124,8 +193,7 @@ export default function WorldMapExplorer({ api, apiConnected, onSelectStory, onB
   };
 
   const handleCountryClick = (e, geo) => {
-    const numId = String(geo.id || '').padStart(3, '0');
-    const stat = statsByNumericId[numId];
+    const stat = statsByNumericId[geo.numId];
     if (!stat) return;
     const isMulti = Boolean(e.ctrlKey || e.metaKey || multiSelectMode);
     toggleCountrySelection(stat.code, isMulti);
@@ -282,51 +350,15 @@ export default function WorldMapExplorer({ api, apiConnected, onSelectStory, onB
               </div>
             )}
 
-            <svg
-              viewBox={`0 0 ${SVG_WIDTH} ${SVG_HEIGHT}`}
-              className="w-100 d-block"
-              style={{ maxHeight: '460px' }}
-              role="img"
-              aria-label="Interactive world news map"
-            >
-              <g
-                transform={`translate(${pan.x + (SVG_WIDTH * (1 - zoom)) / 2}, ${
-                  pan.y + (SVG_HEIGHT * (1 - zoom)) / 2
-                }) scale(${zoom})`}
-              >
-                {features.map((geo) => {
-                  const numId = String(geo.id || '').padStart(3, '0');
-                  const stat = statsByNumericId[numId];
-                  const isSelected = Boolean(stat && selectedCountries.includes(stat.code));
-                  const hasStories = Boolean(stat && stat.count > 0);
-                  const d = pathGen(geo) || '';
-                  return (
-                    <path
-                      key={geo.id || geo.properties?.name || d.slice(0, 24)}
-                      d={d}
-                      data-country-code={stat?.code || ''}
-                      aria-label={stat ? `${stat.name} (${stat.count})` : geo.properties?.name || 'Region'}
-                      onClick={(e) => handleCountryClick(e, geo)}
-                      onMouseEnter={() => {
-                        if (stat) setHoveredCountry(stat);
-                      }}
-                      onMouseLeave={() => setHoveredCountry(null)}
-                      style={{
-                        cursor: hasStories ? 'pointer' : 'default',
-                        fill: isSelected
-                          ? 'var(--accent-color)'
-                          : hasStories
-                          ? 'rgba(13, 110, 253, 0.38)'
-                          : 'var(--panel-bg)',
-                        stroke: 'var(--panel-border)',
-                        strokeWidth: isSelected ? 1.2 / zoom : 0.6 / zoom,
-                        transition: 'fill 0.15s ease',
-                      }}
-                    />
-                  );
-                })}
-              </g>
-            </svg>
+            <WorldMapSvg
+              features={features}
+              statsByNumericId={statsByNumericId}
+              selectedCountries={selectedCountries}
+              zoom={zoom}
+              pan={pan}
+              onCountryClick={handleCountryClick}
+              onHoverCountry={setHoveredCountry}
+            />
           </div>
 
           {selectedCountries.length > 0 && (
@@ -371,12 +403,7 @@ export default function WorldMapExplorer({ api, apiConnected, onSelectStory, onB
               setSortOrder(val);
               setPage(1);
             }}
-            sortOptions={[
-              { value: 'last_modified', label: 'Last Modified' },
-              { value: 'newest', label: 'Newest Added' },
-              { value: 'oldest', label: 'Oldest First' },
-              { value: 'sources', label: 'Most Sources' },
-            ]}
+            sortOptions={ARTICLE_SORT_OPTIONS}
             dateFrom={dateFrom}
             onDateFromChange={(val) => {
               setDateFrom(val);
@@ -395,50 +422,24 @@ export default function WorldMapExplorer({ api, apiConnected, onSelectStory, onB
             <Spinner animation="border" size="sm" />
           </div>
         ) : (
-          <>
-            <Row className="g-3">
-              {stories.map((story) => (
-                <Col key={story.id} xs={12} md={6}>
-                  <Card className="sumsaar-surface rounded-3 h-100">
-                    <Card.Body className="d-flex flex-column justify-content-between gap-2">
-                      <div>
-                        <div className="d-flex flex-wrap align-items-center gap-1 mb-1">
-                          <Badge bg={story.status === 'developing' ? 'warning' : 'secondary'} text={story.status === 'developing' ? 'dark' : undefined}>
-                            {story.status}
-                          </Badge>
-                          {(story.topics || []).slice(0, 3).map((t) => (
-                            <Badge key={t} bg="secondary" className="fw-normal">
-                              {t}
-                            </Badge>
-                          ))}
-                        </div>
-                        <h4 className="h6 fw-bold mb-1">{story.headline}</h4>
-                        <p className="small sumsaar-muted mb-0">
-                          {(story.summary || '').slice(0, 160)}
-                          {(story.summary || '').length > 160 ? '...' : ''}
-                        </p>
-                      </div>
-                      <div className="d-flex justify-content-between align-items-center pt-2 border-top" style={{ borderColor: 'var(--panel-border)' }}>
-                        <span className="small sumsaar-muted">
-                          {story.sourceCount || (story.sources || []).length} source(s)
-                          {story.updated_at ? ` · ${story.updated_at}` : ''}
-                        </span>
-                        <Button size="sm" variant="primary" onClick={() => onSelectStory?.(story)}>
-                          Read
-                        </Button>
-                      </div>
-                    </Card.Body>
-                  </Card>
-                </Col>
-              ))}
-            </Row>
-            <ListPaginationBar
-              page={page}
-              totalCount={totalCount}
-              pageSize={MAP_PAGE_SIZE}
-              onPageChange={setPage}
-            />
-          </>
+          <StoryGrid
+            stories={stories}
+            isAdmin={isAdmin}
+            onSelectStory={onSelectStory}
+            onToggleLike={onToggleLike}
+            onToggleDownvote={onToggleDownvote}
+            onToggleBookmark={onToggleBookmark}
+            onToggleFollowStory={onToggleFollowStory}
+            emptyTitle={
+              selectedCountries.length === 0
+                ? 'Select a country on the map to browse stories'
+                : 'No stories found for the selected countries and dates'
+            }
+            page={page}
+            totalCount={totalCount}
+            pageSize={MAP_PAGE_SIZE}
+            onPageChange={setPage}
+          />
         )}
       </div>
     </div>

@@ -1,6 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Badge, Button, ButtonGroup, Card, Col, Form, Pagination, Row } from 'react-bootstrap';
+import { ARTICLE_SORT_OPTIONS, VALID_PAGE_SIZES } from '../constants/preferences';
 import { ALL_TOPICS, storyMatchesTopic } from '../constants/topics';
+import StoryCard from './StoryCard';
+import StoryGrid from './StoryGrid';
 
 export default function ReaderFeed({
   isAdmin = false,
@@ -56,36 +59,38 @@ export default function ReaderFeed({
   const [topicSearch, setTopicSearch] = useState('');
   const [topicRankMode, setTopicRankMode] = useState('hot');
 
-  const nowMs = Date.now();
-  const topicStatsMap = new Map();
-  availableTopics.forEach((t) => topicStatsMap.set(t, { topic: t, count: 0, latestTs: 0 }));
-  stories.forEach((s) => {
-    const ts = new Date(s.updated_iso || s.updated_at || 0).getTime() || 0;
-    (s.topics || []).forEach((t) => {
-      if (!t) return;
-      const cur = topicStatsMap.get(t) || { topic: t, count: 0, latestTs: 0 };
-      cur.count += 1;
-      if (ts > cur.latestTs) cur.latestTs = ts;
-      topicStatsMap.set(t, cur);
+  const rankedTopics = useMemo(() => {
+    const nowMs = Date.now();
+    const topicStatsMap = new Map();
+    availableTopics.forEach((t) => topicStatsMap.set(t, { topic: t, count: 0, latestTs: 0 }));
+    stories.forEach((s) => {
+      const ts = new Date(s.updated_iso || s.updated_at || 0).getTime() || 0;
+      (s.topics || []).forEach((t) => {
+        if (!t) return;
+        const cur = topicStatsMap.get(t) || { topic: t, count: 0, latestTs: 0 };
+        cur.count += 1;
+        if (ts > cur.latestTs) cur.latestTs = ts;
+        topicStatsMap.set(t, cur);
+      });
     });
-  });
 
-  const rankedTopics = Array.from(topicStatsMap.values())
-    .sort((a, b) => {
-      if (topicRankMode === 'latest') {
-        return b.latestTs - a.latestTs || b.count - a.count || a.topic.localeCompare(b.topic);
-      }
-      if (topicRankMode === 'top') {
-        return b.count - a.count || b.latestTs - a.latestTs || a.topic.localeCompare(b.topic);
-      }
-      // hot: balance frequency and recency
-      const hoursA = Math.max(0, (nowMs - a.latestTs) / 3600000);
-      const hoursB = Math.max(0, (nowMs - b.latestTs) / 3600000);
-      const hotA = a.count / Math.pow(hoursA + 2, 0.5);
-      const hotB = b.count / Math.pow(hoursB + 2, 0.5);
-      return hotB - hotA || b.count - a.count || a.topic.localeCompare(b.topic);
-    })
-    .map((x) => x.topic);
+    return Array.from(topicStatsMap.values())
+      .sort((a, b) => {
+        if (topicRankMode === 'latest') {
+          return b.latestTs - a.latestTs || b.count - a.count || a.topic.localeCompare(b.topic);
+        }
+        if (topicRankMode === 'top') {
+          return b.count - a.count || b.latestTs - a.latestTs || a.topic.localeCompare(b.topic);
+        }
+        // hot: balance frequency and recency
+        const hoursA = Math.max(0, (nowMs - a.latestTs) / 3600000);
+        const hoursB = Math.max(0, (nowMs - b.latestTs) / 3600000);
+        const hotA = a.count / Math.pow(hoursA + 2, 0.5);
+        const hotB = b.count / Math.pow(hoursB + 2, 0.5);
+        return hotB - hotA || b.count - a.count || a.topic.localeCompare(b.topic);
+      })
+      .map((x) => x.topic);
+  }, [stories, availableTopics, topicRankMode]);
 
   const topicQ = topicSearch.trim().toLowerCase();
   let visibleTopics = topicQ
@@ -95,33 +100,53 @@ export default function ReaderFeed({
     visibleTopics = [selectedTopic, ...visibleTopics];
   }
 
-  const filtered = stories
-    .filter((s) => {
-      if (excludedTopics.some((t) => storyMatchesTopic(s, t))) return false;
-      if (selectedTopic !== 'All' && !storyMatchesTopic(s, selectedTopic)) return false;
-      if (statusFilter !== 'all' && s.status !== statusFilter) return false;
-      if (wireMode === 'multi' && (s.sources?.length || 0) < 2) return false;
-      if (wireMode === 'wires' && (s.sources?.length || 0) !== 1) return false;
-      if (feedMode === 'following' && !s.following && !followedTopics.some((t) => storyMatchesTopic(s, t))) {
-        return false;
-      }
-      if (dateFrom && s.updated_iso && s.updated_iso.slice(0, 10) < dateFrom) return false;
-      if (dateTo && s.updated_iso && s.updated_iso.slice(0, 10) > dateTo) return false;
-      if (searchQuery.trim()) {
-        const q = searchQuery.toLowerCase();
-        const hay = `${s.headline} ${s.summary} ${s.topics.join(' ')}`.toLowerCase();
-        return hay.includes(q);
-      }
-      return true;
-    })
-    .sort((a, b) => {
-      if (sortOrder === 'last_modified') {
-        return new Date(b.updated_iso || 0).getTime() - new Date(a.updated_iso || 0).getTime();
-      }
-      if (sortOrder === 'oldest') return (a.id || 0) - (b.id || 0);
-      if (sortOrder === 'sources') return (b.sources?.length || 0) - (a.sources?.length || 0);
-      return (b.id || 0) - (a.id || 0);
-    });
+  const filtered = useMemo(
+    () =>
+      stories
+        .filter((s) => {
+          if (excludedTopics.some((t) => storyMatchesTopic(s, t))) return false;
+          if (selectedTopic !== 'All' && !storyMatchesTopic(s, selectedTopic)) return false;
+          if (statusFilter !== 'all' && s.status !== statusFilter) return false;
+          if (wireMode === 'multi' && (s.sources?.length || 0) < 2) return false;
+          if (wireMode === 'wires' && (s.sources?.length || 0) !== 1) return false;
+          if (
+            feedMode === 'following' &&
+            !s.following &&
+            !followedTopics.some((t) => storyMatchesTopic(s, t))
+          ) {
+            return false;
+          }
+          if (dateFrom && s.updated_iso && s.updated_iso.slice(0, 10) < dateFrom) return false;
+          if (dateTo && s.updated_iso && s.updated_iso.slice(0, 10) > dateTo) return false;
+          if (searchQuery.trim()) {
+            const q = searchQuery.toLowerCase();
+            const hay = `${s.headline} ${s.summary} ${s.topics.join(' ')}`.toLowerCase();
+            return hay.includes(q);
+          }
+          return true;
+        })
+        .sort((a, b) => {
+          if (sortOrder === 'last_modified') {
+            return new Date(b.updated_iso || 0).getTime() - new Date(a.updated_iso || 0).getTime();
+          }
+          if (sortOrder === 'oldest') return (a.id || 0) - (b.id || 0);
+          if (sortOrder === 'sources') return (b.sources?.length || 0) - (a.sources?.length || 0);
+          return (b.id || 0) - (a.id || 0);
+        }),
+    [
+      stories,
+      excludedTopics,
+      selectedTopic,
+      statusFilter,
+      wireMode,
+      feedMode,
+      followedTopics,
+      dateFrom,
+      dateTo,
+      searchQuery,
+      sortOrder,
+    ]
+  );
 
   const isServerPaginated = Boolean(onServerPageChange && serverTotalCount > 0);
   const totalCount = isServerPaginated ? serverTotalCount : filtered.length;
@@ -162,131 +187,17 @@ export default function ReaderFeed({
     : [];
 
   const renderStoryCard = (story) => (
-    <Col xs={12} lg={6} key={story.id}>
-      <Card className="sumsaar-card h-100 rounded-3 overflow-hidden">
-        {story.lead_image && (
-          <div className="position-relative sumsaar-clickable" onClick={() => onSelectStory(story)}>
-            <img
-              src={story.lead_image.url}
-              alt={story.lead_image.caption}
-              className="w-100 d-block"
-              style={{ height: '180px', objectFit: 'cover' }}
-            />
-            {story.lead_image.is_representational && (
-              <Badge
-                bg="dark"
-                className="position-absolute bottom-0 end-0 m-2 opacity-75"
-                style={{ fontSize: '0.68rem' }}
-              >
-                Representational · {story.lead_image.credit}
-              </Badge>
-            )}
-          </div>
-        )}
-        <Card.Body className="d-flex flex-column">
-          <div className="d-flex justify-content-between align-items-center gap-2 mb-2">
-            <div className="d-flex flex-wrap gap-1">
-              <Badge
-                bg={story.status === 'developing' ? 'warning' : 'success'}
-                text={story.status === 'developing' ? 'dark' : undefined}
-                className="text-uppercase"
-                style={{ fontSize: '0.68rem' }}
-              >
-                {story.status}
-              </Badge>
-              {story.topics.map((t) => (
-                <Badge
-                  key={t}
-                  bg="secondary"
-                  className="fw-normal"
-                  style={{ fontSize: '0.7rem' }}
-                >
-                  {t}
-                </Badge>
-              ))}
-            </div>
-            <span className="small sumsaar-muted text-nowrap">{story.updated_at}</span>
-          </div>
-
-          <Card.Title
-            className="h5 fw-bold sumsaar-clickable mb-2"
-            onClick={() => onSelectStory(story)}
-          >
-            {story.headline}
-          </Card.Title>
-
-          <Card.Text className="sumsaar-muted small flex-grow-1 mb-3">
-            {story.summary}
-          </Card.Text>
-
-          <div
-            className="d-flex flex-wrap justify-content-between align-items-center gap-2 pt-2 border-top"
-            style={{ borderColor: 'var(--panel-border)' }}
-          >
-            <div className="d-flex align-items-center gap-3 small sumsaar-muted">
-              <span>
-                <i className="bi bi-diagram-3 me-1" />
-                {story.sources.length} sources
-              </span>
-              <span>
-                <i className="bi bi-clock me-1" />
-                {story.read_time}
-              </span>
-              {isAdmin && searchQuery.trim() && (
-                <span>
-                  RRF: <strong>{story.rrf_score}</strong>
-                </span>
-              )}
-            </div>
-
-            <div className="d-flex align-items-center gap-1">
-              <Button
-                variant={story.liked ? 'primary' : 'outline-secondary'}
-                size="sm"
-                onClick={() => onToggleLike(story.id)}
-                title="Upvote story"
-              >
-                <i className={story.liked ? 'bi bi-hand-thumbs-up-fill me-1' : 'bi bi-hand-thumbs-up me-1'} />
-                {story.likes}
-              </Button>
-              <Button
-                variant={story.downvoted ? 'danger' : 'outline-secondary'}
-                size="sm"
-                onClick={() => onToggleDownvote?.(story.id)}
-                title="Downvote (show less like this)"
-                aria-label="Downvote story"
-              >
-                <i className={story.downvoted ? 'bi bi-hand-thumbs-down-fill me-1' : 'bi bi-hand-thumbs-down me-1'} />
-                {story.downvotes || 0}
-              </Button>
-              <Button
-                variant={story.bookmarked ? 'primary' : 'outline-secondary'}
-                size="sm"
-                onClick={() => onToggleBookmark(story.id)}
-                title="Bookmark"
-              >
-                <i className={story.bookmarked ? 'bi bi-bookmark-fill' : 'bi bi-bookmark'} />
-              </Button>
-              <Button
-                variant={story.following ? 'info' : 'outline-secondary'}
-                size="sm"
-                onClick={() => onToggleFollowStory(story.id)}
-                title="Follow developing story"
-              >
-                <i className={story.following ? 'bi bi-bell-fill' : 'bi bi-bell'} />
-              </Button>
-              <Button
-                variant="primary"
-                size="sm"
-                onClick={() => onSelectStory(story)}
-              >
-                Read
-              </Button>
-            </div>
-          </div>
-        </Card.Body>
-      </Card>
-    </Col>
+    <StoryCard
+      key={story.id}
+      story={story}
+      isAdmin={isAdmin}
+      searchQuery={searchQuery}
+      onSelectStory={onSelectStory}
+      onToggleLike={onToggleLike}
+      onToggleDownvote={onToggleDownvote}
+      onToggleBookmark={onToggleBookmark}
+      onToggleFollowStory={onToggleFollowStory}
+    />
   );
 
   return (
@@ -531,18 +442,23 @@ export default function ReaderFeed({
           )}
         </div>
       ) : paginated.length === 0 ? (
-        <Card className="sumsaar-surface text-center p-5">
-          <Card.Body>
-            <i className="bi bi-inbox fs-2 sumsaar-muted d-block mb-2" />
-            <div className="fw-semibold">No stories match the current filters</div>
-            <div className="small sumsaar-muted mt-1">
-              Try clearing your search query or adjusting followed/excluded topics in Profile.
-            </div>
-          </Card.Body>
-        </Card>
+        <StoryGrid
+          stories={[]}
+          emptyTitle="No stories match the current filters"
+          emptySubtitle="Try clearing your search query or adjusting followed/excluded topics in Profile."
+        />
       ) : (
         <>
-          <Row className="g-3">{paginated.map(renderStoryCard)}</Row>
+          <StoryGrid
+            stories={paginated}
+            isAdmin={isAdmin}
+            searchQuery={searchQuery}
+            onSelectStory={onSelectStory}
+            onToggleLike={onToggleLike}
+            onToggleDownvote={onToggleDownvote}
+            onToggleBookmark={onToggleBookmark}
+            onToggleFollowStory={onToggleFollowStory}
+          />
 
           <div className="d-flex flex-wrap justify-content-between align-items-center gap-3 mt-4">
             <div className="d-flex align-items-center gap-2 small sumsaar-muted">
@@ -561,11 +477,11 @@ export default function ReaderFeed({
                 }}
                 aria-label="Stories per page"
               >
-                <option value={4}>4 / page</option>
-                <option value={8}>8 / page</option>
-                <option value={12}>12 / page</option>
-                <option value={24}>24 / page</option>
-                <option value={40}>40 / page</option>
+                {VALID_PAGE_SIZES.map((sz) => (
+                  <option key={sz} value={sz}>
+                    {sz} / page
+                  </option>
+                ))}
               </Form.Select>
             </div>
 

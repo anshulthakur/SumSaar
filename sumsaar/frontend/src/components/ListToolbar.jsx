@@ -14,6 +14,7 @@ export function ListFilterBar({
   onDateFromChange,
   dateTo = '',
   onDateToChange,
+  extraFilters = null,
 }) {
   return (
     <Row className="g-2 mb-3 align-items-center">
@@ -72,6 +73,7 @@ export function ListFilterBar({
           />
         </Col>
       )}
+      {extraFilters}
     </Row>
   );
 }
@@ -81,22 +83,44 @@ export function ListPaginationBar({
   totalCount,
   pageSize,
   onPageChange,
+  onPageSizeChange,
+  pageSizeOptions = [4, 8, 12, 24, 40],
 }) {
   const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
-  if (totalCount === 0 || totalPages <= 1) return null;
+  if (totalCount === 0 || (totalPages <= 1 && !onPageSizeChange)) return null;
 
   return (
     <div className="d-flex flex-wrap justify-content-between align-items-center gap-2 mt-3">
-      <span className="small sumsaar-muted">
-        Page {page} of {totalPages} ({totalCount} total)
-      </span>
-      <Pagination size="sm" className="mb-0">
-        <Pagination.Prev disabled={page <= 1} onClick={() => onPageChange(page - 1)} />
-        <Pagination.Next
-          disabled={page >= totalPages}
-          onClick={() => onPageChange(page + 1)}
-        />
-      </Pagination>
+      <div className="d-flex align-items-center gap-2 small sumsaar-muted">
+        <span>
+          Page {page} of {totalPages} ({totalCount} total)
+        </span>
+        {onPageSizeChange && (
+          <Form.Select
+            size="sm"
+            className="sumsaar-input"
+            style={{ width: 'auto' }}
+            value={pageSize}
+            onChange={(e) => onPageSizeChange(Number(e.target.value))}
+            aria-label="Items per page"
+          >
+            {pageSizeOptions.map((sz) => (
+              <option key={sz} value={sz}>
+                {sz} / page
+              </option>
+            ))}
+          </Form.Select>
+        )}
+      </div>
+      {totalPages > 1 && (
+        <Pagination size="sm" className="mb-0">
+          <Pagination.Prev disabled={page <= 1} onClick={() => onPageChange(page - 1)} />
+          <Pagination.Next
+            disabled={page >= totalPages}
+            onClick={() => onPageChange(page + 1)}
+          />
+        </Pagination>
+      )}
     </div>
   );
 }

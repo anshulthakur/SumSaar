@@ -2,7 +2,7 @@ from collections import Counter
 import re
 
 from django.contrib.postgres.search import SearchQuery
-from django.db.models import F, Func, IntegerField, Q
+from django.db.models import Exists, F, Func, IntegerField, OuterRef, Q
 from pgvector.django import CosineDistance
 from rest_framework import generics, permissions
 from rest_framework.response import Response
@@ -16,7 +16,7 @@ from chitrapat.serializers import (
     SynthesizedArticleDetailSerializer,
     SynthesizedArticleListSerializer,
 )
-from chitrapat.serializers.articles import build_user_interaction_map
+from chitrapat.serializers.articles import build_article_list_context
 from .pagination import StandardResultsPagination, apply_date_and_sort
 
 _THEMATIC_TOPIC_EXPANSIONS = {
@@ -55,7 +55,11 @@ def _topic_filter_q(topic: str, include_headline: bool = False) -> Q:
         terms = [topic.strip()]
     q_obj = Q()
     for term in terms:
-        q_obj |= Q(topics__contains=[term]) | Q(cluster__entities__entity__iexact=term)
+        entity_subq = ClusterEntity.objects.filter(
+            cluster_id=OuterRef('cluster_id'),
+            entity__iexact=term,
+        )
+        q_obj |= Q(topics__contains=[term]) | Exists(entity_subq)
         if include_headline:
             q_obj |= Q(headline__iregex=rf'\y{re.escape(term)}\y')
     return q_obj
@@ -71,16 +75,7 @@ class SynthesizedArticleListView(generics.ListAPIView):
         qs = self.filter_queryset(self.get_queryset())
         page = self.paginate_queryset(qs)
         items = page if page is not None else list(qs)
-        ctx = self.get_serializer_context()
-        ctx['interaction_map'] = build_user_interaction_map(
-            [a.id for a in items], request.user
-        )
-        all_urls = {u for a in items for u in (a.sources or [])}
-        ctx['raw_articles_by_url'] = (
-            {r.url: r for r in RawArticle.objects.filter(url__in=all_urls)}
-            if all_urls
-            else {}
-        )
+        ctx = {**self.get_serializer_context(), **build_article_list_context(items, request)}
         serializer = self.get_serializer(items, many=True, context=ctx)
         if page is not None:
             return self.get_paginated_response(serializer.data)
@@ -164,23 +159,24 @@ class SynthesizedArticleListView(generics.ListAPIView):
                 if terms:
                     ent_q = Q()
                     for term in terms:
-                        ent_q |= Q(
-                            cluster__entities__entity__iexact=term,
-                            cluster__entities__entity_type__in=['GPE', 'LOC'],
-                        )
-                    cq |= Q(countries=[]) & ent_q
+                        ent_q |= Q(entity__iexact=term)
+                    cq |= Q(countries=[]) & Exists(
+                        ClusterEntity.objects.filter(
+                            cluster_id=OuterRef('cluster_id'),
+                            entity_type__in=['GPE', 'LOC'],
+                        ).filter(ent_q)
+                    )
                 if cq:
                     country_clauses.append(cq)
             if country_clauses:
                 if countries_mode == 'all':
                     for cq in country_clauses:
                         qs = qs.filter(cq)
-                    qs = qs.distinct()
                 else:
                     any_q = Q()
                     for cq in country_clauses:
                         any_q |= cq
-                    qs = qs.filter(any_q).distinct()
+                    qs = qs.filter(any_q)
         bookmarked_only = (self.request.query_params.get('bookmarked_only') or '').strip()
         if bookmarked_only:
             if not getattr(self.request.user, 'is_authenticated', False):
@@ -207,8 +203,16 @@ class SynthesizedArticleListView(generics.ListAPIView):
 class SynthesizedArticleDetailView(generics.RetrieveAPIView):
     """Retrieve a single synthesized article with timeline and sources."""
 
-    queryset = SynthesizedArticle.objects.select_related('cluster')
+    queryset = SynthesizedArticle.objects.select_related('cluster', 'vector').prefetch_related(
+        'cluster__entities'
+    )
     serializer_class = SynthesizedArticleDetailSerializer
+
+    def retrieve(self, request, *args, **kwargs):
+        instance = self.get_object()
+        ctx = build_article_list_context([instance], request)
+        serializer = self.get_serializer(instance, context=ctx)
+        return Response(serializer.data)
 
 
 class RawArticleListView(generics.ListAPIView):

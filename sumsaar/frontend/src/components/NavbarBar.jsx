@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Badge,
   Button,
@@ -28,7 +28,18 @@ export default function NavbarBar({
   onLogoClick,
 }) {
   const [showMobileMenu, setShowMobileMenu] = useState(false);
+  const [localSearch, setLocalSearch] = useState(searchQuery);
   const isSignedIn = Boolean(user && (user.authenticated || user.username));
+
+  useEffect(() => {
+    setLocalSearch(searchQuery);
+  }, [searchQuery]);
+
+  useEffect(() => {
+    if (localSearch === searchQuery) return;
+    const timer = setTimeout(() => setSearchQuery(localSearch), 250);
+    return () => clearTimeout(timer);
+  }, [localSearch, searchQuery, setSearchQuery]);
 
   const handleModeSwitch = (mode) => {
     setActiveMode(mode);
@@ -125,14 +136,17 @@ export default function NavbarBar({
                   <Form.Control
                     type="search"
                     placeholder="Search stories, topics, or events..."
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
+                    value={localSearch}
+                    onChange={(e) => setLocalSearch(e.target.value)}
                     className="sumsaar-input"
                   />
-                  {searchQuery && (
+                  {localSearch && (
                     <Button
                       variant="outline-secondary"
-                      onClick={() => setSearchQuery('')}
+                      onClick={() => {
+                        setLocalSearch('');
+                        setSearchQuery('');
+                      }}
                       aria-label="Clear search"
                     >
                       <i className="bi bi-x" />

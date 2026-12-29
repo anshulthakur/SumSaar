@@ -1,18 +1,19 @@
-import { useEffect, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Button, Card, Container, Spinner } from 'react-bootstrap';
 import { api } from './api/client';
-import ArticleDetail from './components/ArticleDetail';
-import CompliancePage from './components/CompliancePage';
 import NavbarBar from './components/NavbarBar';
-import OpsConsole from './components/OpsConsole';
-import ProfilePage from './components/ProfilePage';
 import ReaderFeed from './components/ReaderFeed';
 import { LoginModal, PreferencesModal } from './components/ReaderModals';
 import SiteFooter from './components/SiteFooter';
-import WorldMapExplorer from './components/WorldMapExplorer';
 import { ALL_TOPICS } from './constants/topics';
 import { initUmami, trackEvent, trackPageView } from './utils/analytics';
 import { mapArticle } from './utils/mappers';
+
+const ArticleDetail = lazy(() => import('./components/ArticleDetail'));
+const CompliancePage = lazy(() => import('./components/CompliancePage'));
+const OpsConsole = lazy(() => import('./components/OpsConsole'));
+const ProfilePage = lazy(() => import('./components/ProfilePage'));
+const WorldMapExplorer = lazy(() => import('./components/WorldMapExplorer'));
 
 const VALID_PAGE_SIZES = [4, 8, 12, 24, 40];
 const VALID_TIMELINE_PAGE_SIZES = [5, 10, 20, 50];
@@ -137,7 +138,7 @@ export default function App() {
     }
   };
 
-  const navigate = (path) => {
+  const navigate = useCallback((path) => {
     if (`${window.location.pathname}${window.location.search}` !== path) {
       window.history.pushState({}, '', path);
     }
@@ -149,7 +150,7 @@ export default function App() {
     if (next.mode === 'reader' && !next.storyId) {
       setFeedMode(next.feedMode || 'all');
     }
-  };
+  }, []);
 
   useEffect(() => {
     const onPopState = () => {
@@ -211,14 +212,18 @@ export default function App() {
         await api.health();
         if (!active) return;
         setApiConnected(true);
-        const [articlesRes, sourcesRes, rawRes, authRes, cfgRes, topicsRes] = await Promise.all([
+        const [articlesRes, authRes, cfgRes, topicsRes] = await Promise.all([
           api.getArticles({ page: initialRoute.page || 1, page_size: pageSize }),
-          api.getSources({ page_size: 100 }).catch(() => []),
-          api.getRawArticles({ page_size: 50 }).catch(() => ({ results: [] })),
           api.authMe().catch(() => null),
           api.getConfig().catch(() => null),
           api.getTopics().catch(() => ({ results: [] })),
         ]);
+        const [sourcesRes, rawRes] = authRes?.is_staff
+          ? await Promise.all([
+              api.getSources({ page_size: 100 }).catch(() => []),
+              api.getRawArticles({ page_size: 50 }).catch(() => ({ results: [] })),
+            ])
+          : [[], { results: [] }];
         if (!active) return;
         if (Array.isArray(topicsRes?.results) && topicsRes.results.length > 0) {
           setServerTopics(topicsRes.results);
@@ -381,75 +386,94 @@ export default function App() {
     }
   };
 
-  const updateStoryInState = (id, updater) => {
+  const updateStoryInState = useCallback((id, updater) => {
     setStories((prev) => prev.map((s) => (s.id === id ? updater(s) : s)));
     setTopicResults((prev) => (prev ? prev.map((s) => (s.id === id ? updater(s) : s)) : prev));
     setSearchResults((prev) => (prev ? prev.map((s) => (s.id === id ? updater(s) : s)) : prev));
     setFetchedStory((prev) => (prev && prev.id === id ? updater(prev) : prev));
-  };
+  }, []);
 
   const isSignedIn = Boolean(user && (user.authenticated || user.username));
+  const storiesRef = useRef([]);
+  storiesRef.current = [...stories, ...(topicResults || []), ...(searchResults || [])];
 
-  const handleToggleLike = (id) => {
-    const prev = allLoadedStories.find((s) => s.id === id);
-    updateStoryInState(id, (s) => {
-      const nextLiked = !s.liked;
-      return {
-        ...s,
-        liked: nextLiked,
-        likes: nextLiked ? (s.likes || 0) + 1 : Math.max(0, (s.likes || 1) - 1),
-        downvoted: nextLiked ? false : s.downvoted,
-        downvotes:
-          nextLiked && s.downvoted ? Math.max(0, (s.downvotes || 1) - 1) : s.downvotes || 0,
-      };
-    });
-    if (apiConnected && isSignedIn) {
-      api.interactArticle(id, 'like').catch(() => {
-        if (prev) updateStoryInState(id, () => prev);
-        setAppError('Failed to update like.');
-      });
-    }
-  };
+  const handleSelectStory = useCallback(
+    (story) => navigate(`/articles/${typeof story === 'object' ? story.id : story}`),
+    [navigate]
+  );
 
-  const handleToggleDownvote = (id) => {
-    const prev = allLoadedStories.find((s) => s.id === id);
-    updateStoryInState(id, (s) => {
-      const nextDown = !s.downvoted;
-      return {
-        ...s,
-        downvoted: nextDown,
-        downvotes: nextDown ? (s.downvotes || 0) + 1 : Math.max(0, (s.downvotes || 1) - 1),
-        liked: nextDown ? false : s.liked,
-        likes: nextDown && s.liked ? Math.max(0, (s.likes || 1) - 1) : s.likes || 0,
-      };
-    });
-    if (apiConnected && isSignedIn) {
-      api.interactArticle(id, 'downvote').catch(() => {
-        if (prev) updateStoryInState(id, () => prev);
-        setAppError('Failed to update downvote.');
+  const handleToggleLike = useCallback(
+    (id) => {
+      const prev = storiesRef.current.find((s) => s.id === id);
+      updateStoryInState(id, (s) => {
+        const nextLiked = !s.liked;
+        return {
+          ...s,
+          liked: nextLiked,
+          likes: nextLiked ? (s.likes || 0) + 1 : Math.max(0, (s.likes || 1) - 1),
+          downvoted: nextLiked ? false : s.downvoted,
+          downvotes:
+            nextLiked && s.downvoted ? Math.max(0, (s.downvotes || 1) - 1) : s.downvotes || 0,
+        };
       });
-    }
-  };
+      if (apiConnected && isSignedIn) {
+        api.interactArticle(id, 'like').catch(() => {
+          if (prev) updateStoryInState(id, () => prev);
+          setAppError('Failed to update like.');
+        });
+      }
+    },
+    [apiConnected, isSignedIn, updateStoryInState]
+  );
 
-  const handleToggleBookmark = (id) => {
-    updateStoryInState(id, (s) => ({ ...s, bookmarked: !s.bookmarked }));
-    if (apiConnected && isSignedIn) {
-      api.interactArticle(id, 'bookmark').catch(() => {
-        updateStoryInState(id, (s) => ({ ...s, bookmarked: !s.bookmarked }));
-        setAppError('Failed to update bookmark.');
+  const handleToggleDownvote = useCallback(
+    (id) => {
+      const prev = storiesRef.current.find((s) => s.id === id);
+      updateStoryInState(id, (s) => {
+        const nextDown = !s.downvoted;
+        return {
+          ...s,
+          downvoted: nextDown,
+          downvotes: nextDown ? (s.downvotes || 0) + 1 : Math.max(0, (s.downvotes || 1) - 1),
+          liked: nextDown ? false : s.liked,
+          likes: nextDown && s.liked ? Math.max(0, (s.likes || 1) - 1) : s.likes || 0,
+        };
       });
-    }
-  };
+      if (apiConnected && isSignedIn) {
+        api.interactArticle(id, 'downvote').catch(() => {
+          if (prev) updateStoryInState(id, () => prev);
+          setAppError('Failed to update downvote.');
+        });
+      }
+    },
+    [apiConnected, isSignedIn, updateStoryInState]
+  );
 
-  const handleToggleFollowStory = (id) => {
-    updateStoryInState(id, (s) => ({ ...s, following: !s.following }));
-    if (apiConnected && isSignedIn) {
-      api.interactArticle(id, 'follow').catch(() => {
-        updateStoryInState(id, (s) => ({ ...s, following: !s.following }));
-        setAppError('Failed to update story follow.');
-      });
-    }
-  };
+  const handleToggleBookmark = useCallback(
+    (id) => {
+      updateStoryInState(id, (s) => ({ ...s, bookmarked: !s.bookmarked }));
+      if (apiConnected && isSignedIn) {
+        api.interactArticle(id, 'bookmark').catch(() => {
+          updateStoryInState(id, (s) => ({ ...s, bookmarked: !s.bookmarked }));
+          setAppError('Failed to update bookmark.');
+        });
+      }
+    },
+    [apiConnected, isSignedIn, updateStoryInState]
+  );
+
+  const handleToggleFollowStory = useCallback(
+    (id) => {
+      updateStoryInState(id, (s) => ({ ...s, following: !s.following }));
+      if (apiConnected && isSignedIn) {
+        api.interactArticle(id, 'follow').catch(() => {
+          updateStoryInState(id, (s) => ({ ...s, following: !s.following }));
+          setAppError('Failed to update story follow.');
+        });
+      }
+    },
+    [apiConnected, isSignedIn, updateStoryInState]
+  );
 
   const handleToggleFeedStatus = (feedId, newStatus) => {
     setFeeds((prev) => prev.map((f) => (f.id === feedId ? { ...f, status: newStatus } : f)));
@@ -661,7 +685,16 @@ export default function App() {
             <Spinner animation="border" size="sm" className="me-2" />
             <span className="small sumsaar-muted">Loading SumSaar feed...</span>
           </div>
-        ) : activeMode === 'reader' ? (
+        ) : (
+          <Suspense
+            fallback={
+              <div className="d-flex justify-content-center align-items-center py-5">
+                <Spinner animation="border" size="sm" className="me-2" />
+                <span className="small sumsaar-muted">Loading view...</span>
+              </div>
+            }
+          >
+            {activeMode === 'reader' ? (
           selectedStory ? (
             <ArticleDetail
               story={selectedStory}
@@ -811,7 +844,12 @@ export default function App() {
           <WorldMapExplorer
             api={api}
             apiConnected={apiConnected}
+            isAdmin={Boolean(user?.is_staff)}
             onSelectStory={(story) => navigate(`/articles/${story.id}`)}
+            onToggleLike={handleToggleLike}
+            onToggleDownvote={handleToggleDownvote}
+            onToggleBookmark={handleToggleBookmark}
+            onToggleFollowStory={handleToggleFollowStory}
             onBack={() => navigate('/')}
           />
         ) : ['about', 'publishers', 'terms', 'privacy'].includes(activeMode) ? (
@@ -931,6 +969,8 @@ export default function App() {
             }}
             onTopTopicsChange={setTopTopicsCount}
           />
+        )}
+          </Suspense>
         )}
       </Container>
 

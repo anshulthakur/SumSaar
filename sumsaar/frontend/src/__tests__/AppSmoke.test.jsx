@@ -5,6 +5,7 @@ import ArticleDetail from '../components/ArticleDetail';
 import ClusterGraph from '../components/ClusterGraph';
 import ProfilePage from '../components/ProfilePage';
 import ReaderFeed from '../components/ReaderFeed';
+import StoryCard from '../components/StoryCard';
 import { LoginModal } from '../components/ReaderModals';
 import OpsSourcesTab from '../components/ops/OpsSourcesTab';
 import OpsWorkbenchTab from '../components/ops/OpsWorkbenchTab';
@@ -1101,7 +1102,7 @@ describe('Section J Expanded Frontend Coverage', () => {
           cluster_id: 51,
           status: 'developing',
           headline: 'India-US Tech Summit',
-          content: 'Summary of summit',
+          content: 'TL;DR: Leaders signed a bilateral AI pact.\n\nSummary of summit',
           topics: ['AI & Tech'],
           sources: ['https://example.com/1'],
           facts_timeline: [],
@@ -1390,6 +1391,12 @@ describe('Section J Expanded Frontend Coverage', () => {
 
     expect(screen.getByText('TL;DR')).toBeInTheDocument();
     expect(screen.getByText('Rates held steady at 5.25%.')).toBeInTheDocument();
+
+    const { container: cardContainer } = render(
+      <StoryCard story={mapped} onSelectStory={vi.fn()} />
+    );
+    expect(cardContainer.textContent).toContain('Rates held steady at 5.25%.');
+    expect(cardContainer.textContent).not.toContain('TL;DR');
 
     const dirtyMapped = mapArticle({
       id: 903,

@@ -7,6 +7,7 @@ import urllib.request
 
 from celery import current_app as celery_app
 from django.conf import settings
+from django.contrib.postgres.search import SearchVector
 from django.db.models import Aggregate, Avg, Count, FloatField, Max, Q
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -461,6 +462,9 @@ class ClusterSplitView(APIView):
             content=article.content,
             topics=article.topics,
             sources=moved,
+        )
+        SynthesizedArticle.objects.filter(pk=new_art.pk).update(
+            search_vector=SearchVector('headline', 'content')
         )
         ArticleVector.objects.create(
             article=new_art,

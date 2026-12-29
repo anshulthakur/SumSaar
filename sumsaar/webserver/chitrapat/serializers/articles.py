@@ -44,6 +44,22 @@ def build_user_interaction_map(article_ids: list, user) -> dict:
     }
 
 
+def build_article_list_context(articles: list, request) -> dict:
+    """Bulk-load user interactions and RawArticles for a list of SynthesizedArticles."""
+    all_urls = {u for a in articles for u in (a.sources or [])}
+    raw_by_url = (
+        {r.url: r for r in RawArticle.objects.filter(url__in=all_urls)}
+        if all_urls
+        else {}
+    )
+    imap = build_user_interaction_map([a.id for a in articles], request.user)
+    return {
+        'request': request,
+        'interaction_map': imap,
+        'raw_articles_by_url': raw_by_url,
+    }
+
+
 class SynthesizedArticleListSerializer(serializers.ModelSerializer):
     """Serializer for synthesized story feed items."""
 
@@ -220,9 +236,10 @@ class SynthesizedArticleDetailSerializer(SynthesizedArticleListSerializer):
         return normalize_facts_timeline(obj.facts_timeline or [])
 
     def get_related_stories(self, obj):
-        vec = ArticleVector.objects.filter(
-            article=obj, embedding_model=EMBEDDING_MODEL
-        ).first()
+        try:
+            vec = obj.vector
+        except ArticleVector.DoesNotExist:
+            vec = None
         if not vec:
             return []
         neighbors = (
