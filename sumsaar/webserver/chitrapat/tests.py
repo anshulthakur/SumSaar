@@ -21,6 +21,7 @@ from chitrapat.models import (
     RuntimeConfig,
     StoryCluster,
     SynthesizedArticle,
+    UserProfile,
 )
 from chitrapat.tasks import (
     archive_expired_raw_articles,
@@ -450,6 +451,12 @@ class PipelineAndSearchIntegrationTests(TestCase):
             self.assertEqual(details['reason'], 'location_conflict')
 
     def test_process_incoming_article_creates_and_merges(self):
+        from sumsaar.runtime_config import invalidate_runtime_config_cache
+
+        RuntimeConfig.objects.update_or_create(
+            key='MIN_SOURCES_FOR_FULL_SYNTHESIS', defaults={'value': 1}
+        )
+        invalidate_runtime_config_cache()
         raw1 = RawArticle.objects.create(
             url='https://example.com/new-1',
             source_type='rss',
@@ -1181,4 +1188,614 @@ class ExpandedCoverageTests(TestCase):
         self.assertEqual(res_bm.status_code, status.HTTP_200_OK)
         self.assertEqual(res_bm.data['count'], 1)
         self.assertEqual(res_bm.data['results'][0]['id'], self.article.id)
+
+    def test_downvote_mutual_exclusion_interest_vector_and_suppression(self):
+        vec_a = [1.0] + [0.0] * 383
+        vec_b = [1.0] + [0.0] * 383
+        vec_c = [0.0, 1.0] + [0.0] * 382
+
+        ArticleVector.objects.create(article=self.article, embedding=vec_a)
+
+        cluster_b = StoryCluster.objects.create(status='developing')
+        article_b = SynthesizedArticle.objects.create(
+            cluster=cluster_b,
+            headline='Similar Unwanted Story',
+            content='Body B',
+            topics=['Finance'],
+        )
+        ArticleVector.objects.create(article=article_b, embedding=vec_b)
+
+        cluster_c = StoryCluster.objects.create(status='developing')
+        article_c = SynthesizedArticle.objects.create(
+            cluster=cluster_c,
+            headline='Different Finance Story',
+            content='Body C',
+            topics=['Finance'],
+        )
+        ArticleVector.objects.create(article=article_c, embedding=vec_c)
+
+        self.client.force_authenticate(user=self.reader)
+        profile, _ = UserProfile.objects.get_or_create(user=self.reader)
+        profile.followed_topics = ['Finance']
+        profile.save()
+
+        # 1. Like sets active=True and nudges interest_vector positively toward vec_a (+0.15)
+        res_like = self.client.post(
+            f'/api/articles/{self.article.id}/interact/', {'interaction_type': 'like'}, format='json'
+        )
+        self.assertEqual(res_like.status_code, status.HTTP_200_OK)
+        self.assertTrue(res_like.data['active'])
+        self.assertEqual(res_like.data['interaction_type'], 'like')
+
+        profile.refresh_from_db()
+        self.assertIsNotNone(profile.interest_vector)
+        self.assertGreater(profile.interest_vector[0], 0.0)
+
+        # 2. Downvote removes like, sets downvoted=True, and shifts interest_vector negatively (-0.25)
+        res_down = self.client.post(
+            f'/api/articles/{self.article.id}/interact/', {'interaction_type': 'downvote'}, format='json'
+        )
+        self.assertEqual(res_down.status_code, status.HTTP_200_OK)
+        self.assertTrue(res_down.data['active'])
+        self.assertEqual(res_down.data['interaction_type'], 'downvote')
+
+        # Make interest_vector strongly negative on dim 0 so cosine distance to vec_b is > 1.20
+        profile.interest_vector = [-1.0] + [0.0] * 383
+        profile.save()
+
+        res_list = self.client.get('/api/articles/')
+        self.assertEqual(res_list.status_code, status.HTTP_200_OK)
+        item_map = {item['id']: item for item in res_list.data['results']}
+        self.assertEqual(item_map[self.article.id]['likes_count'], 0)
+        self.assertFalse(item_map[self.article.id]['liked'])
+        self.assertEqual(item_map[self.article.id]['downvotes_count'], 1)
+        self.assertTrue(item_map[self.article.id]['downvoted'])
+
+        # 3. For You (?topics=Finance&followed_only=1) excludes downvoted article and suppresses negatively aligned article_b
+        res_for_you = self.client.get('/api/articles/?topics=Finance&followed_only=1')
+        self.assertEqual(res_for_you.status_code, status.HTTP_200_OK)
+        returned_ids = [item['id'] for item in res_for_you.data['results']]
+        self.assertNotIn(self.article.id, returned_ids)
+        self.assertNotIn(article_b.id, returned_ids)
+        self.assertIn(article_c.id, returned_ids)
+
+    def test_feedback_analytics_endpoint(self):
+        # Reader cannot access ops analytics
+        self.client.force_authenticate(user=self.reader)
+        res_forbidden = self.client.get('/api/analytics/feedback/?timeframe=7d')
+        self.assertEqual(res_forbidden.status_code, status.HTTP_403_FORBIDDEN)
+
+        # Create downvotes & likes on self.article (self.cluster)
+        self.client.post(
+            f'/api/articles/{self.article.id}/interact/', {'interaction_type': 'downvote'}, format='json'
+        )
+        self.client.force_authenticate(user=self.staff)
+        res = self.client.get('/api/analytics/feedback/?timeframe=7d')
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertEqual(res.data['timeframe'], '7d')
+        self.assertEqual(len(res.data['clusters']), 1)
+        self.assertEqual(res.data['clusters'][0]['cluster_id'], self.cluster.id)
+        self.assertEqual(res.data['clusters'][0]['downvotes'], 1)
+        self.assertEqual(len(res.data['topics']), 1)
+        self.assertEqual(res.data['topics'][0]['topic'], 'Finance')
+        self.assertEqual(res.data['topics'][0]['downvotes'], 1)
+        self.assertEqual(res.data['topics'][0]['downvote_ratio'], 1.0)
+
+    def test_compliance_narada_bot_robots_and_noai(self):
+        from sumsaar.ingestion.compliance import (
+            get_bot_user_agent,
+            has_noai_directive,
+            is_url_allowed_by_robots,
+            _ROBOTS_CACHE,
+        )
+
+        self.assertIn('narada-bot/1.0', get_bot_user_agent())
+        self.assertIn('sumsaar.com/bot', get_bot_user_agent())
+        self.assertTrue(has_noai_directive(html='<meta name="robots" content="noai">'))
+        self.assertTrue(has_noai_directive(headers={'X-Robots-Tag': 'noimageai'}))
+        self.assertFalse(has_noai_directive(html='<meta name="robots" content="index,follow">'))
+
+        _ROBOTS_CACHE.clear()
+        robots_resp = MagicMock(
+            status_code=200,
+            text='User-agent: narada-bot\nDisallow: /private/\n',
+        )
+        with patch('sumsaar.ingestion.compliance.requests.get', return_value=robots_resp):
+            self.assertFalse(is_url_allowed_by_robots('https://blocked.example.com/private/1'))
+            self.assertTrue(is_url_allowed_by_robots('https://blocked.example.com/public/1'))
+
+    def test_single_source_guardrail_keeps_facts_timeline_and_image_toggle(self):
+        from sumsaar.runtime_config import invalidate_runtime_config_cache
+
+        RuntimeConfig.objects.update_or_create(
+            key='MIN_SOURCES_FOR_FULL_SYNTHESIS', defaults={'value': 2}
+        )
+        invalidate_runtime_config_cache()
+        raw = RawArticle.objects.create(
+            url='https://example.com/wire-1',
+            source_type='rss',
+            source_data={
+                'title': 'Central Bank Holds Rates',
+                'content': 'The central bank held interest rates steady at 5.25 percent on Tuesday.',
+                'lead_image': 'https://img.example.com/bank.jpg',
+            },
+        )
+        vec = [0.05] * 384
+        with (
+            patch('sumsaar.pipeline.embed_text', return_value=vec),
+            patch('sumsaar.pipeline.extract_entities', return_value=[('central bank', 'ORG')]),
+            patch(
+                'sumsaar.pipeline.FactExtractor.generate',
+                return_value=FactExtractorOutput(
+                    tldr='The central bank held interest rates steady at 5.25%.',
+                    facts=[
+                        FactItem(date='2026-12-29', entity='Policy Rate', value='5.25%')
+                    ],
+                ),
+            ) as fact_mock,
+            patch('sumsaar.pipeline.Summarizer.generate') as sum_mock,
+        ):
+            process_incoming_article(raw.id)
+
+        fact_mock.assert_called_once()
+        prompt_arg = fact_mock.call_args[0][0]
+        self.assertIn('Published Date:', prompt_arg)
+        sum_mock.assert_not_called()
+        art = SynthesizedArticle.objects.get(headline='Central Bank Holds Rates')
+        self.assertEqual(art.content, 'TL;DR: The central bank held interest rates steady at 5.25%.')
+        self.assertEqual(len(art.facts_timeline), 1)
+        self.assertEqual(art.facts_timeline[0]['value'], '5.25%')
+
+        # ENABLE_SCRAPED_IMAGES=False suppresses lead_image in API response
+        RuntimeConfig.objects.update_or_create(
+            key='ENABLE_SCRAPED_IMAGES', defaults={'value': False}
+        )
+        invalidate_runtime_config_cache()
+        res = self.client.get('/api/articles/')
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        for item in res.data['results']:
+            self.assertEqual(item['lead_image'], {})
+
+    def test_country_map_stats_and_multi_country_filter(self):
+        ClusterEntity.objects.create(cluster=self.cluster, entity='India', entity_type='GPE')
+        ClusterEntity.objects.create(cluster=self.cluster, entity='New Delhi', entity_type='GPE')
+
+        c2 = StoryCluster.objects.create(status='developing')
+        a2 = SynthesizedArticle.objects.create(
+            cluster=c2,
+            headline='US and India Trade Talks',
+            content='Talks held in Washington.',
+            topics=['Finance'],
+        )
+        ClusterEntity.objects.create(cluster=c2, entity='USA', entity_type='GPE')
+        ClusterEntity.objects.create(cluster=c2, entity='India', entity_type='GPE')
+
+        c_merged = StoryCluster.objects.create(status='merged')
+        SynthesizedArticle.objects.create(
+            cluster=c_merged,
+            headline='Merged Story',
+            content='Ignored',
+            topics=['World'],
+        )
+        ClusterEntity.objects.create(cluster=c_merged, entity='Bangladesh', entity_type='GPE')
+
+        res_map = self.client.get('/api/map/countries/')
+        self.assertEqual(res_map.status_code, status.HTTP_200_OK)
+        by_code = {r['code']: r for r in res_map.data['results']}
+        self.assertEqual(by_code['IN']['count'], 2)
+        self.assertEqual(by_code['US']['count'], 1)
+        self.assertNotIn('BD', by_code)
+
+        # Any (OR): IN or US -> returns both self.article and a2
+        res_any = self.client.get('/api/articles/?countries=IN,US&countries_mode=any')
+        self.assertEqual(res_any.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_any.data['count'], 2)
+
+        # All (AND): IN and US -> returns only a2
+        res_all = self.client.get('/api/articles/?countries=IN,US&countries_mode=all')
+        self.assertEqual(res_all.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_all.data['count'], 1)
+        self.assertEqual(res_all.data['results'][0]['id'], a2.id)
+
+    def test_normalize_facts_timeline_deduplicates_near_identical_paraphrases(self):
+        facts = [
+            {
+                'entity': 'K. Jayakumar',
+                'value': 'Appointed as TDB president in November 2025, after P.S. Prasanth stepped down following a probe in connection with the alleged theft of gold from the temple.',
+                'timestamp': 'November 2025',
+                'source': 'https://www.thehindu.com/story',
+                'conflict_resolved': True,
+            },
+            {
+                'entity': 'K. Jayakumar',
+                'value': 'Appointed as TDB president in November 2025, after P.S. Prasanth stepped down following a probe into alleged gold theft.',
+                'timestamp': 'November 2025',
+                'source': '',
+                'conflict_resolved': False,
+            },
+            {
+                'entity': 'K. Jayakumar',
+                'value': 'Appointed as TDB president in November 2025 after P.S. Prasanth stepped down following a probe into alleged gold theft.',
+                'timestamp': 'November 2025',
+                'source': '[4]',
+                'conflict_resolved': False,
+            },
+            {
+                'entity': 'K. Jayakumar',
+                'value': 'Collapsed after experiencing uneasiness during shrine descent following Mandala Pooja.',
+                'timestamp': 'Sunday night, December 27, 2026',
+                'source': '',
+                'conflict_resolved': False,
+            },
+            {
+                'entity': 'K. Jayakumar',
+                'value': 'Collapsed after experiencing uneasiness during shrine descent following the Mandala Pooja.',
+                'timestamp': 'Sunday night, December 27, 2026',
+                'source': '[6]',
+                'conflict_resolved': False,
+            },
+            {
+                'entity': 'P.C. Vishnunadh',
+                'value': "Informed media about Jayakumar's death after midnight.",
+                'timestamp': 'Sunday night, December 27, 2026',
+                'source': '',
+                'conflict_resolved': False,
+            },
+            {
+                'entity': 'P.C. Vishnunadh',
+                'value': 'Informed media about K Jayakumar\'s death after midnight.',
+                'timestamp': 'Sunday night, December 27, 2026',
+                'source': '[6]',
+                'conflict_resolved': False,
+            },
+        ]
+        result = normalize_facts_timeline(facts)
+        self.assertEqual(len(result), 3)
+        self.assertEqual(result[0]['source'], 'https://www.thehindu.com/story')
+
+        day_first = normalize_facts_timeline(
+            [{'entity': 'UN Security Council', 'value': 'Emergency meeting on 29th December 2026.', 'timestamp': ''}]
+        )
+        self.assertEqual(day_first[0]['timestamp'], '29th December 2026')
+
+    def test_primary_countries_from_llm_without_gpe_mentions(self):
+        from sumsaar.runtime_config import invalidate_runtime_config_cache
+
+        RuntimeConfig.objects.update_or_create(
+            key='MIN_SOURCES_FOR_FULL_SYNTHESIS', defaults={'value': 2}
+        )
+        invalidate_runtime_config_cache()
+        raw = RawArticle.objects.create(
+            url='https://example.com/netanyahu-eisenkot',
+            source_type='rss',
+            source_data={
+                'title': 'Netanyahu Meets Eisenkot Over Cabinet Policy',
+                'content': 'Netanyahu and Eisenkot discussed security policy on Monday.',
+                'date': '2026-12-29',
+            },
+        )
+        vec = [0.09] * 384
+        with (
+            patch('sumsaar.pipeline.embed_text', return_value=vec),
+            patch('sumsaar.pipeline.extract_entities', return_value=[('netanyahu', 'PERSON'), ('eisenkot', 'PERSON')]),
+            patch(
+                'sumsaar.pipeline.FactExtractor.generate',
+                return_value=FactExtractorOutput(
+                    facts=[FactItem(date='2026-12-29', entity='Netanyahu', value='Met Eisenkot.')],
+                    primary_countries=['Israel'],
+                ),
+            ),
+        ):
+            process_incoming_article(raw.id)
+
+        art = SynthesizedArticle.objects.get(headline='Netanyahu Meets Eisenkot Over Cabinet Policy')
+        self.assertEqual(art.countries, ['IL'])
+
+        res_map = self.client.get('/api/map/countries/')
+        self.assertEqual(res_map.status_code, status.HTTP_200_OK)
+        by_code = {r['code']: r for r in res_map.data['results']}
+        self.assertEqual(by_code['IL']['count'], 1)
+
+        res_il = self.client.get('/api/articles/?countries=IL')
+        self.assertEqual(res_il.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_il.data['count'], 1)
+        self.assertEqual(res_il.data['results'][0]['id'], art.id)
+
+    def test_timeline_reconciler_preserves_dated_facts_beyond_40(self):
+        existing_dated = [
+            {
+                'entity': f'Dated Event {i}',
+                'value': f'Milestone {i} occurred.',
+                'timestamp': f'2026-12-0{i + 1}',
+                'source': 'https://example.com/1',
+                'conflict_resolved': False,
+            }
+            for i in range(5)
+        ]
+        existing_context = [
+            {
+                'entity': f'Context {i}',
+                'value': f'Background detail {i}.',
+                'timestamp': '',
+                'source': 'https://example.com/1',
+                'conflict_resolved': False,
+            }
+            for i in range(42)
+        ]
+        cluster = StoryCluster.objects.create(title='Large Story', status='developing')
+        art = SynthesizedArticle.objects.create(
+            cluster=cluster,
+            headline='Large Story',
+            content='Initial narrative.',
+            sources=['https://example.com/1'],
+            facts_timeline=existing_dated + existing_context,
+        )
+        vec = [0.11] * 384
+        ArticleVector.objects.create(article=art, embedding=vec)
+
+        raw = RawArticle.objects.create(
+            url='https://example.com/2',
+            source_type='rss',
+            source_data={'title': 'Update', 'content': 'New event on Dec 28.', 'date': '2026-12-28'},
+        )
+
+        def echo_reconcile(prompt, schema_model=None):
+            # Simulate reconciler returning only the facts it was actually passed + the new fact
+            return FactExtractorOutput(
+                facts=[
+                    FactItem(entity='New Event', value='Occurred Dec 28.', timestamp='2026-12-28', source='https://example.com/2')
+                ]
+                + [
+                    FactItem(**f)
+                    for f in existing_dated
+                    if f['entity'] in prompt
+                ]
+            )
+
+        with (
+            patch('sumsaar.pipeline.embed_text', return_value=vec),
+            patch('sumsaar.pipeline.verify_event_matches_batch', return_value=[(True, {'reason': 'ok'})]),
+            patch(
+                'sumsaar.pipeline.FactExtractor.generate',
+                return_value=FactExtractorOutput(
+                    facts=[FactItem(entity='New Event', value='Occurred Dec 28.', timestamp='2026-12-28')]
+                ),
+            ),
+            patch('sumsaar.pipeline.TimelineReconciler.generate', side_effect=echo_reconcile),
+            patch(
+                'sumsaar.pipeline.StoryUpdater.generate',
+                return_value=LLMArticle(title='Large Story', content='Updated narrative.'),
+            ),
+        ):
+            process_incoming_article(raw.id)
+
+        art.refresh_from_db()
+        dated_entities = {f['entity'] for f in art.facts_timeline if f.get('timestamp')}
+        for i in range(5):
+            self.assertIn(f'Dated Event {i}', dated_entities)
+        self.assertIn('New Event', dated_entities)
+
+    def test_chunked_reconciler_routes_historical_facts_to_matching_chunk(self):
+        from sumsaar.llm import TimelineReconciler
+        from sumsaar.pipeline import _reconcile_facts_chunked
+
+        # Create 20 facts (~430 chars each -> > 4000 chars per chunk -> 2019 and 2026 in separate chunks)
+        old_facts = [
+            {
+                'entity': f'Old Event {i}',
+                'value': 'Historical treaty milestone ' + ('x' * 280),
+                'timestamp': f'2019-05-{i + 1:02d}',
+                'source': 'https://example.com/old',
+                'conflict_resolved': False,
+            }
+            for i in range(12)
+        ]
+        recent_facts = [
+            {
+                'entity': f'Recent Event {i}',
+                'value': 'Recent summit update ' + ('y' * 220),
+                'timestamp': f'2026-12-1{i}',
+                'source': 'https://example.com/new',
+                'conflict_resolved': False,
+            }
+            for i in range(8)
+        ]
+        existing = old_facts + recent_facts
+
+        calls = []
+
+        def fake_reconcile(prompt, schema_model=None):
+            calls.append(prompt)
+            return FactExtractorOutput(
+                facts=[
+                    FactItem(**f) for f in old_facts
+                ]
+                + [
+                    FactItem(
+                        entity='Unearthed 2019 Memo',
+                        value='Signed on May 4, 2019.',
+                        timestamp='2019-05-04',
+                        source='https://example.com/archive',
+                    )
+                ]
+            )
+
+        reconciler = TimelineReconciler()
+        reconciler.num_ctx = 1000  # budget = max(4000, 2000) = 4000 chars -> splits into 2 chunks
+        with patch.object(reconciler, 'generate', side_effect=fake_reconcile):
+            result = _reconcile_facts_chunked(
+                existing_facts=existing,
+                extracted_facts_list=[
+                    {
+                        'entity': 'Unearthed 2019 Memo',
+                        'value': 'Signed on May 4, 2019.',
+                        'timestamp': '2019-05-04',
+                        'source': 'https://example.com/archive',
+                        'conflict_resolved': False,
+                    }
+                ],
+                raw_article_url='https://example.com/archive',
+                source_num=3,
+                reconciler=reconciler,
+            )
+
+        # Only the 2019 chunk should be sent to the LLM; the 2026 chunk stays untouched
+        self.assertEqual(len(calls), 1)
+        self.assertIn('Old Event 0', calls[0])
+        self.assertNotIn('Recent Event 0', calls[0])
+        entities = {f['entity'] for f in result}
+        self.assertIn('Unearthed 2019 Memo', entities)
+        self.assertIn('Recent Event 0', entities)
+
+    def test_chunked_reconciler_iterates_across_five_year_splits(self):
+        from sumsaar.llm import TimelineReconciler
+        from sumsaar.pipeline import _reconcile_facts_chunked
+
+        years = [2022, 2023, 2024, 2025, 2026]
+        existing = []
+        for yr in years:
+            for i in range(8):
+                existing.append(
+                    {
+                        'entity': f'Milestone {yr}-{i}',
+                        'value': f'Year {yr} development ' + ('z' * 340),
+                        'timestamp': f'{yr}-06-{i + 1:02d}',
+                        'source': f'https://example.com/{yr}',
+                        'conflict_resolved': False,
+                    }
+                )
+
+        review_facts = [
+            {
+                'entity': f'Review Note {yr}',
+                'value': f'Retrospective update for {yr}.',
+                'timestamp': f'{yr}-06-15',
+                'source': 'https://example.com/review',
+                'conflict_resolved': False,
+            }
+            for yr in years
+        ]
+
+        seen_prompts = []
+
+        def fake_reconcile(prompt, schema_model=None):
+            seen_prompts.append(prompt)
+            for yr in years:
+                if f'Milestone {yr}-0' in prompt:
+                    return FactExtractorOutput(
+                        facts=[
+                            FactItem(**f) for f in existing if f['timestamp'].startswith(str(yr))
+                        ]
+                        + [
+                            FactItem(
+                                entity=f'Review Note {yr}',
+                                value=f'Retrospective update for {yr}.',
+                                timestamp=f'{yr}-06-15',
+                                source='https://example.com/review',
+                            )
+                        ]
+                    )
+            return FactExtractorOutput(facts=[])
+
+        reconciler = TimelineReconciler()
+        reconciler.num_ctx = 1000  # 4000-char budget -> each year (~4600 chars) sits in its own chunk
+        with patch.object(reconciler, 'generate', side_effect=fake_reconcile):
+            result = _reconcile_facts_chunked(
+                existing_facts=existing,
+                extracted_facts_list=review_facts,
+                raw_article_url='https://example.com/review',
+                source_num=5,
+                reconciler=reconciler,
+            )
+
+        self.assertEqual(len(seen_prompts), 5)
+        for idx, yr in enumerate(years):
+            self.assertIn(f'Milestone {yr}-0', seen_prompts[idx])
+            self.assertIn(f'Review Note {yr}', seen_prompts[idx])
+        result_entities = {f['entity'] for f in result}
+        for yr in years:
+            self.assertIn(f'Review Note {yr}', result_entities)
+            self.assertIn(f'Milestone {yr}-0', result_entities)
+
+    def test_thematic_topic_expansion_matches_related_articles(self):
+        c = StoryCluster.objects.create(title='AI Release', status='developing')
+        art = SynthesizedArticle.objects.create(
+            cluster=c,
+            headline='OpenAI Unveils Next Reasoning Model',
+            content='New semiconductor and AI advances.',
+            topics=['Artificial Intelligence'],
+        )
+        res_topic = self.client.get('/api/articles/?topic=AI+%26+Tech')
+        self.assertEqual(res_topic.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_topic.data['count'], 1)
+        self.assertEqual(res_topic.data['results'][0]['id'], art.id)
+
+        self.client.force_authenticate(user=self.reader)
+        res_for_you = self.client.get('/api/articles/?topics=AI+%26+Tech&followed_only=1')
+        self.assertEqual(res_for_you.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_for_you.data['count'], 1)
+        self.assertEqual(res_for_you.data['results'][0]['id'], art.id)
+
+    def test_llm_tldr_is_prepended_without_db_column(self):
+        from sumsaar.pipeline import _build_single_source_snippet, _with_tldr
+
+        combined = _with_tldr('Central bank held rates at 5.25%.', 'Full briefing body.')
+        self.assertEqual(combined, 'TL;DR: Central bank held rates at 5.25%.\n\nFull briefing body.')
+        self.assertEqual(_with_tldr('Ignored', combined), combined)
+
+        fallback = _with_tldr('', '## Heading\nFirst sentence here. Second sentence here.')
+        self.assertTrue(fallback.startswith('TL;DR: First sentence here.'))
+
+        dirty = (
+            '35 medicines fail quality tests - Edited byVivek Dubey - Published OnDec 29, 2026 | 07:54 IST '
+            '- Last Updated OnDec 29, 2026 | 07:54 IST State and central regulators flagged essential drugs.'
+        )
+        cleaned = _build_single_source_snippet(dirty, title='35 medicines fail quality tests')
+        self.assertTrue(cleaned.startswith('State and central regulators flagged essential drugs.'))
+        self.assertNotIn('Edited by', cleaned)
+        self.assertNotIn('Published On', cleaned)
+
+    def test_tldr_generator_step_runs_when_primary_tldr_empty(self):
+        from sumsaar.llm import TldrOutput
+
+        RuntimeConfig.objects.update_or_create(
+            key='MIN_SOURCES_FOR_FULL_SYNTHESIS', defaults={'value': 2}
+        )
+        raw = RawArticle.objects.create(
+            url='https://example.com/hp-record',
+            source_type='rss',
+            source_data={
+                'title': "HBO's Harry Potter series sets viewership record",
+                'content': "Edited byVivek Dubey - Published OnDec 29, 2026 | 08:58 IST HBO's new series drew 20 million viewers.",
+                'date': '2026-12-29',
+            },
+        )
+        vec = [0.17] * 384
+        with (
+            patch('sumsaar.pipeline.embed_text', return_value=vec),
+            patch('sumsaar.pipeline.extract_entities', return_value=[('hbo', 'ORG')]),
+            patch(
+                'sumsaar.pipeline.FactExtractor.generate',
+                return_value=FactExtractorOutput(tldr='', facts=[]),
+            ),
+            patch(
+                'sumsaar.pipeline.TldrGenerator.generate',
+                return_value=TldrOutput(
+                    tldr="HBO's Harry Potter series set a network record with 20 million viewers."
+                ),
+            ) as tldr_mock,
+        ):
+            process_incoming_article(raw.id)
+
+        tldr_mock.assert_called_once()
+        art = SynthesizedArticle.objects.get(
+            headline="HBO's Harry Potter series sets viewership record"
+        )
+        self.assertEqual(
+            art.content,
+            "TL;DR: HBO's Harry Potter series set a network record with 20 million viewers.",
+        )
+        self.assertTrue(
+            PipelineEvent.objects.filter(stage='tldr', outcome='ok').exists()
+        )
 

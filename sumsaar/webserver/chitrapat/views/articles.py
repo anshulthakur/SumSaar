@@ -1,12 +1,15 @@
 from collections import Counter
+import re
 
 from django.contrib.postgres.search import SearchQuery
 from django.db.models import F, Func, IntegerField, Q
+from pgvector.django import CosineDistance
 from rest_framework import generics, permissions
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from chitrapat.models import RawArticle, SynthesizedArticle, UserProfile
+from chitrapat.geo import BY_ALPHA2, normalize_country_code, resolve_country_terms
+from chitrapat.models import ClusterEntity, RawArticle, SynthesizedArticle, UserProfile
 from chitrapat.serializers import (
     RawArticleDetailSerializer,
     RawArticleListSerializer,
@@ -15,6 +18,47 @@ from chitrapat.serializers import (
 )
 from chitrapat.serializers.articles import build_user_interaction_map
 from .pagination import StandardResultsPagination, apply_date_and_sort
+
+_THEMATIC_TOPIC_EXPANSIONS = {
+    'ai & tech': [
+        'AI & Tech', 'AI', 'Artificial Intelligence', 'Tech', 'Technology',
+        'Software', 'Semiconductor', 'Semiconductors', 'Cybersecurity',
+        'OpenAI', 'Google', 'Apple', 'Microsoft', 'Nvidia', 'Robotics',
+    ],
+    'economy': [
+        'Economy', 'Economic', 'Finance', 'Financial', 'Markets', 'Inflation',
+        'GDP', 'Trade', 'Central Bank', 'Banking', 'Tariff', 'Tariffs', 'Stock',
+    ],
+    'infrastructure': [
+        'Infrastructure', 'Energy', 'Power', 'Grid', 'Railway', 'Railways',
+        'Metro', 'Highway', 'Port', 'Airport', 'Telecom', 'Solar', 'Construction',
+    ],
+    'science': [
+        'Science', 'Space', 'NASA', 'ISRO', 'Climate', 'Research',
+        'Medicine', 'Biotech', 'Physics', 'Health', 'Astronomy',
+    ],
+    'policy': [
+        'Policy', 'Government', 'Parliament', 'Supreme Court', 'Regulation',
+        'Law', 'Election', 'Ministry', 'Senate', 'Legislation', 'Governance',
+    ],
+    'world': [
+        'World', 'Geopolitics', 'Diplomacy', 'UN', 'Conflict',
+        'Treaty', 'Foreign', 'International', 'Global',
+    ],
+}
+
+
+def _topic_filter_q(topic: str, include_headline: bool = False) -> Q:
+    """Build a Q filter for an exact or thematic umbrella topic."""
+    terms = _THEMATIC_TOPIC_EXPANSIONS.get(topic.strip().lower())
+    if not terms:
+        terms = [topic.strip()]
+    q_obj = Q()
+    for term in terms:
+        q_obj |= Q(topics__contains=[term]) | Q(cluster__entities__entity__iexact=term)
+        if include_headline:
+            q_obj |= Q(headline__iregex=rf'\y{re.escape(term)}\y')
+    return q_obj
 
 
 class SynthesizedArticleListView(generics.ListAPIView):
@@ -70,21 +114,14 @@ class SynthesizedArticleListView(generics.ListAPIView):
             qs = qs.filter(cluster__status=status_param)
         topic = (self.request.query_params.get('topic') or '').strip()
         if topic:
-            qs = qs.filter(
-                Q(topics__contains=[topic])
-                | Q(cluster__entities__entity__iexact=topic)
-            ).distinct()
+            qs = qs.filter(_topic_filter_q(topic, include_headline=True)).distinct()
         topics_csv = (self.request.query_params.get('topics') or '').strip()
         followed_only = (self.request.query_params.get('followed_only') or '').strip()
         if topics_csv or followed_only:
             q_acc = Q()
             has_clause = False
             for t in [x.strip() for x in topics_csv.split(',') if x.strip()]:
-                q_acc |= (
-                    Q(topics__contains=[t])
-                    | Q(cluster__entities__entity__iexact=t)
-                    | Q(headline__icontains=t)
-                )
+                q_acc |= _topic_filter_q(t, include_headline=True)
                 has_clause = True
             if followed_only and getattr(self.request.user, 'is_authenticated', False):
                 q_acc |= Q(
@@ -95,6 +132,16 @@ class SynthesizedArticleListView(generics.ListAPIView):
             if not has_clause:
                 return qs.none()
             qs = qs.filter(q_acc).distinct()
+            if getattr(self.request.user, 'is_authenticated', False):
+                qs = qs.exclude(
+                    userinteraction__user=self.request.user,
+                    userinteraction__interaction_type='downvote',
+                )
+                prof = UserProfile.objects.filter(user=self.request.user).first()
+                if prof and prof.interest_vector is not None:
+                    qs = qs.annotate(
+                        interest_dist=CosineDistance('vector__embedding', prof.interest_vector)
+                    ).filter(Q(interest_dist__isnull=True) | Q(interest_dist__lte=1.20))
         elif getattr(self.request.user, 'is_authenticated', False) and not topic:
             prof = UserProfile.objects.filter(user=self.request.user).first()
             if prof and prof.excluded_topics:
@@ -105,6 +152,35 @@ class SynthesizedArticleListView(generics.ListAPIView):
             qs = qs.filter(sources_count__gte=2)
         elif wire_mode == 'wires':
             qs = qs.filter(sources_count=1)
+        countries_csv = (self.request.query_params.get('countries') or '').strip()
+        if countries_csv:
+            countries_mode = (self.request.query_params.get('countries_mode') or 'any').strip().lower()
+            country_clauses = []
+            for raw_code in [x.strip() for x in countries_csv.split(',') if x.strip()]:
+                alpha2, terms = resolve_country_terms(raw_code)
+                cq = Q()
+                if alpha2:
+                    cq |= Q(countries__contains=[alpha2])
+                if terms:
+                    ent_q = Q()
+                    for term in terms:
+                        ent_q |= Q(
+                            cluster__entities__entity__iexact=term,
+                            cluster__entities__entity_type__in=['GPE', 'LOC'],
+                        )
+                    cq |= Q(countries=[]) & ent_q
+                if cq:
+                    country_clauses.append(cq)
+            if country_clauses:
+                if countries_mode == 'all':
+                    for cq in country_clauses:
+                        qs = qs.filter(cq)
+                    qs = qs.distinct()
+                else:
+                    any_q = Q()
+                    for cq in country_clauses:
+                        any_q |= cq
+                    qs = qs.filter(any_q).distinct()
         bookmarked_only = (self.request.query_params.get('bookmarked_only') or '').strip()
         if bookmarked_only:
             if not getattr(self.request.user, 'is_authenticated', False):
@@ -176,3 +252,47 @@ class RawArticleDetailView(generics.RetrieveAPIView):
 
     queryset = RawArticle.objects.all()
     serializer_class = RawArticleDetailSerializer
+
+
+class CountryMapStatsView(APIView):
+    """Aggregate active story counts per ISO-3166 country (LLM primary_countries with GPE/LOC fallback)."""
+
+    def get(self, request):
+        cluster_ids_by_country: dict[str, set[int]] = {}
+        fallback_cluster_ids: set[int] = set()
+
+        for cluster_id, countries in (
+            SynthesizedArticle.objects.exclude(cluster__status='merged')
+            .values_list('cluster_id', 'countries')
+        ):
+            if countries:
+                for raw_c in countries:
+                    alpha2 = normalize_country_code(str(raw_c or ''))
+                    if alpha2:
+                        cluster_ids_by_country.setdefault(alpha2, set()).add(cluster_id)
+            else:
+                fallback_cluster_ids.add(cluster_id)
+
+        if fallback_cluster_ids:
+            rows = ClusterEntity.objects.filter(
+                cluster_id__in=fallback_cluster_ids,
+                entity_type__in=['GPE', 'LOC'],
+            ).values_list('cluster_id', 'entity')
+            for cluster_id, entity in rows:
+                alpha2 = normalize_country_code(entity)
+                if alpha2:
+                    cluster_ids_by_country.setdefault(alpha2, set()).add(cluster_id)
+
+        results = []
+        for alpha2, cids in cluster_ids_by_country.items():
+            num_id, _a2, name, _aliases = BY_ALPHA2[alpha2]
+            results.append(
+                {
+                    'code': alpha2,
+                    'numeric_id': num_id,
+                    'name': name,
+                    'count': len(cids),
+                }
+            )
+        results.sort(key=lambda r: (-r['count'], r['name']))
+        return Response({'results': results})

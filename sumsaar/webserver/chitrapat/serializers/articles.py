@@ -3,35 +3,40 @@ from pgvector.django import CosineDistance
 from rest_framework import serializers
 
 from chitrapat.models import ArticleVector, RawArticle, SynthesizedArticle, UserInteraction
+from sumsaar.runtime_config import get_runtime_config
 from sumsaar.settings import EMBEDDING_MODEL
 from sumsaar.timeline import normalize_facts_timeline
 
 
 def build_user_interaction_map(article_ids: list, user) -> dict:
-    """Bulk-load likes_count and per-user liked/bookmarked/followed flags for articles."""
+    """Bulk-load likes/downvotes counts and per-user interaction flags for articles."""
     if not article_ids:
         return {}
-    likes_map = {
-        row['article_id']: row['total']
-        for row in UserInteraction.objects.filter(
-            article_id__in=article_ids, interaction_type='like'
+    counts_by_type = {'like': {}, 'downvote': {}}
+    for row in (
+        UserInteraction.objects.filter(
+            article_id__in=article_ids, interaction_type__in=['like', 'downvote']
         )
-        .values('article_id')
+        .values('article_id', 'interaction_type')
         .annotate(total=Count('id'))
-    }
+    ):
+        counts_by_type[row['interaction_type']][row['article_id']] = row['total']
+
     user_flags = {}
     if user and getattr(user, 'is_authenticated', False):
         for aid, itype in UserInteraction.objects.filter(
             user=user,
             article_id__in=article_ids,
-            interaction_type__in=['like', 'bookmark', 'follow'],
+            interaction_type__in=['like', 'downvote', 'bookmark', 'follow'],
         ).values_list('article_id', 'interaction_type'):
             user_flags.setdefault(aid, set()).add(itype)
 
     return {
         aid: {
-            'likes_count': likes_map.get(aid, 0),
+            'likes_count': counts_by_type['like'].get(aid, 0),
+            'downvotes_count': counts_by_type['downvote'].get(aid, 0),
             'liked': 'like' in user_flags.get(aid, set()),
+            'downvoted': 'downvote' in user_flags.get(aid, set()),
             'bookmarked': 'bookmark' in user_flags.get(aid, set()),
             'followed': 'follow' in user_flags.get(aid, set()),
         }
@@ -45,9 +50,12 @@ class SynthesizedArticleListSerializer(serializers.ModelSerializer):
     status = serializers.CharField(source='cluster.status', read_only=True)
     horizon = serializers.CharField(source='cluster.horizon', read_only=True)
     topics = serializers.SerializerMethodField()
+    lead_image = serializers.SerializerMethodField()
     source_details = serializers.SerializerMethodField()
     likes_count = serializers.SerializerMethodField()
+    downvotes_count = serializers.SerializerMethodField()
     liked = serializers.SerializerMethodField()
+    downvoted = serializers.SerializerMethodField()
     bookmarked = serializers.SerializerMethodField()
     followed = serializers.SerializerMethodField()
 
@@ -66,7 +74,9 @@ class SynthesizedArticleListSerializer(serializers.ModelSerializer):
             'source_details',
             'facts_timeline',
             'likes_count',
+            'downvotes_count',
             'liked',
+            'downvoted',
             'bookmarked',
             'followed',
             'updated_at',
@@ -79,14 +89,33 @@ class SynthesizedArticleListSerializer(serializers.ModelSerializer):
         req = self.context.get('request')
         user = getattr(req, 'user', None) if req else None
         return build_user_interaction_map([obj.id], user).get(
-            obj.id, {'likes_count': 0, 'liked': False, 'bookmarked': False, 'followed': False}
+            obj.id,
+            {
+                'likes_count': 0,
+                'downvotes_count': 0,
+                'liked': False,
+                'downvoted': False,
+                'bookmarked': False,
+                'followed': False,
+            },
         )
+
+    def get_lead_image(self, obj):
+        if not bool(get_runtime_config('ENABLE_SCRAPED_IMAGES', True)):
+            return {}
+        return obj.lead_image or {}
 
     def get_likes_count(self, obj):
         return self._get_interaction(obj)['likes_count']
 
+    def get_downvotes_count(self, obj):
+        return self._get_interaction(obj)['downvotes_count']
+
     def get_liked(self, obj):
         return self._get_interaction(obj)['liked']
+
+    def get_downvoted(self, obj):
+        return self._get_interaction(obj)['downvoted']
 
     def get_bookmarked(self, obj):
         return self._get_interaction(obj)['bookmarked']

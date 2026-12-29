@@ -6,6 +6,7 @@ app_name = 'chitrapat'
 urlpatterns = [
     path('api/health/', views.HealthCheckView.as_view(), name='health'),
     path('api/topics/', views.TopicListView.as_view(), name='topic_list'),
+    path('api/map/countries/', views.CountryMapStatsView.as_view(), name='country_map_stats'),
     path('api/search/', views.HybridSearchView.as_view(), name='hybrid_search'),
     path('api/articles/', views.SynthesizedArticleListView.as_view(), name='article_list'),
     path('api/articles/<int:pk>/', views.SynthesizedArticleDetailView.as_view(), name='article_detail'),
@@ -33,5 +34,6 @@ urlpatterns = [
     path('api/clusters/<int:pk>/merge/', views.ClusterMergeView.as_view(), name='cluster_merge'),
     path('api/clusters/<int:pk>/<str:action>/', views.ClusterActionView.as_view(), name='cluster_action'),
     path('api/analytics/keywords/', views.KeywordAnalyticsView.as_view(), name='keyword_analytics'),
+    path('api/analytics/feedback/', views.FeedbackAnalyticsView.as_view(), name='feedback_analytics'),
     path('api/config/', views.RuntimeConfigView.as_view(), name='runtime_config'),
 ]

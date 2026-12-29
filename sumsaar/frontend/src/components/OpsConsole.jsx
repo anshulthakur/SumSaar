@@ -46,6 +46,7 @@ export default function OpsConsole({
   const [liveOverview, setLiveOverview] = useState(null);
   const [liveEvents, setLiveEvents] = useState(null);
   const [liveKeywords, setLiveKeywords] = useState(null);
+  const [liveFeedback, setLiveFeedback] = useState({ topics: [], clusters: [] });
 
   const [beatConfigs, setBeatConfigs] = useState([
     { id: 'fetch', task: 'fetch_articles_task', queue: 'ingestion', cron: '*/15 * * * *', enabled: false, desc: 'Poll active DB DataSources' },
@@ -69,6 +70,7 @@ export default function OpsConsole({
     { role: 'TimelineReconciler', label: 'Step 2: Timeline Reconciliation', override: false, baseUrl: 'http://192.168.111.150:11434/v1', model: 'qwen3.5:4b', reasoning: 'off', apiKey: '', maxTokens: '' },
     { role: 'Summarizer', label: 'New Stories & Compaction', override: false, baseUrl: 'http://192.168.111.150:11434/v1', model: 'qwen3.5:4b', reasoning: 'off', apiKey: '', maxTokens: '' },
     { role: 'StoryUpdater', label: 'Step 3: Narrative Synthesis', override: false, baseUrl: 'http://192.168.111.150:11434/v1', model: 'qwen3.5:4b', reasoning: 'off', apiKey: '', maxTokens: '' },
+    { role: 'TldrGenerator', label: 'Step 4: TL;DR Summary', override: false, baseUrl: 'http://192.168.111.150:11434/v1', model: 'qwen3.5:4b', reasoning: 'off', apiKey: '', maxTokens: '' },
   ]);
 
   const notify = (msg) => {
@@ -147,9 +149,14 @@ export default function OpsConsole({
 
   useEffect(() => {
     if (!apiConnected) return;
-    api
-      .getKeywordAnalytics(analyticsTimeframe)
-      .then((res) => setLiveKeywords(res?.results || []))
+    Promise.all([
+      api.getKeywordAnalytics(analyticsTimeframe),
+      api.getFeedbackAnalytics(analyticsTimeframe),
+    ])
+      .then(([kw, fb]) => {
+        setLiveKeywords(kw?.results || []);
+        setLiveFeedback({ topics: fb?.topics || [], clusters: fb?.clusters || [] });
+      })
       .catch(() => {});
   }, [apiConnected, analyticsTimeframe]);
 
@@ -320,9 +327,10 @@ export default function OpsConsole({
           />
         </Tab>
 
-        <Tab eventKey="analytics" title="Keyword Analytics">
+        <Tab eventKey="analytics" title="Analytics & Feedback">
           <OpsAnalyticsTab
             liveKeywords={liveKeywords}
+            liveFeedback={liveFeedback}
             analyticsTimeframe={analyticsTimeframe}
             setAnalyticsTimeframe={setAnalyticsTimeframe}
           />

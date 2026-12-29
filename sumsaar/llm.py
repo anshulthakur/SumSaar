@@ -43,13 +43,21 @@ class FactItem(BaseModel):
 
 
 class FactExtractorOutput(BaseModel):
+    tldr: str = ''
     facts: List[FactItem] = []
+    primary_countries: List[str] = []
+
+
+class TldrOutput(BaseModel):
+    tldr: str
 
 
 class LLMArticle(BaseModel):
     title: str
+    tldr: str = ''
     content: str
     keywords: List[str] = []
+    primary_countries: List[str] = []
     facts_timeline: List[FactItem] = []
 
 
@@ -183,7 +191,11 @@ class FactExtractor(LLM):
             'For dated events, populate timestamp (e.g. "YYYY-MM-DD", "Month YYYY", or "Month DD, YYYY") '
             'and anchor relative phrases like "yesterday" or "Monday" using the provided Published Date. '
             'For timeless background/context facts (e.g. treaties, capacity, attribution), set timestamp="". '
-            'Never emit meta-dates like article publication date, and keep value as a complete statement.'
+            'Never emit meta-dates like article publication date, and keep value as a complete statement. '
+            'Also populate tldr with a crisp 1-2 sentence factual summary (omitting datelines, bylines, or Published On boilerplate), '
+            'and primary_countries with ISO-3166 alpha-2 codes or country names (e.g. ["IL"], ["IN"]) '
+            'only for the country/countries the story is primarily about (inferring from leaders/institutions/regions '
+            'like Netanyahu -> IL or Kerala -> IN, and ignoring passing-mention comparisons).'
         )
 
 
@@ -209,10 +221,24 @@ class StoryUpdater(LLM):
             'You are a news editor maintaining a developing story. '
             'Given Current Story, Numbered Sources ([1], [2], ...), Reconciled Chronological Timeline, '
             'and Background & Context Facts (each tagged with [n] source numbers), '
-            'produce an updated headline and a comprehensive, well-structured narrative '
+            'produce an updated headline, a concise 1-2 sentence tldr augmenting the headline with key facts/outcomes, '
+            'and a comprehensive, well-structured narrative '
             'that preserves inline [1], [2] citations matching the Numbered Sources list. '
             'Incorporate both dated timeline milestones and undated background context, '
             'reflecting any conflict_resolved=true updates without losing relevant historical context.'
+        )
+
+
+class TldrGenerator(LLM):
+    role_name = 'TldrGenerator'
+    max_tokens = 128
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.system_prompt = (
+            'Write a crisp 1-2 sentence factual TL;DR that augments the headline with the key outcome, '
+            'numbers, or actors. Never include datelines, bylines, "Edited by", "Published On", or '
+            'markdown headings. Return strict JSON matching the schema.'
         )
 
 
@@ -224,6 +250,9 @@ class Summarizer(LLM):
         self.system_prompt = (
             'Write a clear, factual news synthesis based on the provided Numbered Sources ([1], [2], ...). '
             'Cite facts inline in content using bracketed source numbers like [1] or [2] matching the Numbered Sources list. '
-            'Return strict JSON with title, content, keywords, and a chronologically ordered facts_timeline '
+            'Return strict JSON with title, tldr (a concise 1-2 sentence summary augmenting the headline with key details), '
+            'content, keywords, primary_countries (ISO-3166 alpha-2 codes or '
+            'country names for the primary focus countries only, inferring from leaders/institutions/regions '
+            'and ignoring passing mentions), and a chronologically ordered facts_timeline '
             'with populated timestamps (YYYY-MM-DD or Month YYYY) for each milestone.'
         )

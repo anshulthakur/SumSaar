@@ -33,6 +33,7 @@ export function ListFilterBar({
         <Col xs={6} md={3}>
           <Form.Select
             size="sm"
+            aria-label="Sort items"
             className="sumsaar-input"
             value={sort}
             onChange={(e) => onSortChange(e.target.value)}
@@ -50,6 +51,7 @@ export function ListFilterBar({
           <Form.Control
             size="sm"
             type="date"
+            aria-label="From date"
             className="sumsaar-input"
             title="From date"
             value={dateFrom}
@@ -62,6 +64,7 @@ export function ListFilterBar({
           <Form.Control
             size="sm"
             type="date"
+            aria-label="To date"
             className="sumsaar-input"
             title="To date"
             value={dateTo}
@@ -80,7 +83,7 @@ export function ListPaginationBar({
   onPageChange,
 }) {
   const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
-  if (totalCount === 0) return null;
+  if (totalCount === 0 || totalPages <= 1) return null;
 
   return (
     <div className="d-flex flex-wrap justify-content-between align-items-center gap-2 mt-3">

@@ -3,7 +3,7 @@ import { Badge, Button, Modal, Spinner } from 'react-bootstrap';
 import { api } from '../api/client';
 import { formatFullTimestamp, formatRelativeTime } from '../utils/formatters';
 
-export default function CachedSourceModal({ source, show, onHide }) {
+export default function CachedSourceModal({ source, show, onHide, isAdmin = false }) {
   const [loadedText, setLoadedText] = useState('');
   const [loading, setLoading] = useState(false);
 
@@ -66,7 +66,7 @@ export default function CachedSourceModal({ source, show, onHide }) {
               {formatRelativeTime(source.fetched_at_iso || source.fetched_at, '—')}
             </div>
           </div>
-          <Badge bg="secondary">L2 Cosine Sim: {source.l2_similarity ?? '—'}</Badge>
+          {isAdmin && <Badge bg="secondary">L2 Cosine Sim: {source.l2_similarity ?? '—'}</Badge>}
         </div>
 
         <h6 className="fw-bold mb-2">{source.title}</h6>

@@ -24,6 +24,11 @@ from django.utils import timezone
 from chitrapat.models import DataSource, PipelineEvent, RawArticle
 from sumsaar.crawler import scrape_with_playwright
 from sumsaar.ingestion import extract_lead_image, get_rate_limiter
+from sumsaar.ingestion.compliance import (
+    get_bot_user_agent,
+    has_noai_directive,
+    is_url_allowed_by_robots,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -84,9 +89,16 @@ def _extract_entry_content_with_meta(
     if content_mode == 'auto' and len(rss_text) >= 250:
         return rss_html, rss_text, False
 
+    if not is_url_allowed_by_robots(url):
+        logger.info('Skipping external fetch disallowed by robots.txt: %s', url)
+        return '', rss_text, False
+
     if render_mode == 'js':
         try:
             pw_html, pw_text = scrape_with_playwright(url)
+            if has_noai_directive(pw_html):
+                logger.info('Skipping JS content due to noai directive: %s', url)
+                return '', rss_text, False
             return pw_html, pw_text, True
         except Exception as exc:
             logger.warning('Playwright JS extraction failed for %s: %s', url, exc)
@@ -94,6 +106,9 @@ def _extract_entry_content_with_meta(
 
     downloaded = trafilatura.fetch_url(url)
     if downloaded:
+        if has_noai_directive(downloaded):
+            logger.info('Skipping extracted content due to noai directive: %s', url)
+            return '', rss_text, False
         extracted = trafilatura.extract(downloaded) or ''
         if len(extracted) >= 120:
             return downloaded, extracted, False
@@ -111,7 +126,7 @@ def _extract_entry_content_with_meta(
 
 def _fetch_reddit_json_entries(url: str) -> list:
     """Parse Reddit JSON listing into feedparser-compatible entry objects."""
-    resp = requests.get(url, headers={'User-Agent': 'SumSaar/1.0'}, timeout=15)
+    resp = requests.get(url, headers={'User-Agent': get_bot_user_agent()}, timeout=15)
     resp.raise_for_status()
     payload = resp.json()
     children = payload.get('data', {}).get('children', [])
@@ -232,7 +247,7 @@ def ingest_source(source: DataSource, max_entries: int = 25) -> int:
         try:
             resp = requests.get(
                 source.url,
-                headers={'User-Agent': 'Mozilla/5.0 (compatible; SumSaar/1.0)'},
+                headers={'User-Agent': get_bot_user_agent()},
                 timeout=15,
             )
             resp.raise_for_status()

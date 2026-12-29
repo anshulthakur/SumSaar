@@ -4,12 +4,16 @@ from typing import List
 
 from dateutil import parser as date_parser
 
+_MONTHS_RE = (
+    r'(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|'
+    r'Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)'
+)
+
 _DATE_PATTERN = re.compile(
     r'\b(?:'
     r'\d{4}-\d{2}-\d{2}|'
-    r'(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|'
-    r'Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)'
-    r'(?:\s+\d{1,2}(?:\s*[-–]\s*\d{1,2})?(?:,?\s+\d{4})?|\s+\d{4})|'
+    rf'\d{{1,2}}(?:st|nd|rd|th)?\s+{_MONTHS_RE}(?:,?\s+\d{{4}})?|'
+    rf'{_MONTHS_RE}(?:\s+\d{{1,2}}(?:st|nd|rd|th)?(?:\s*[-–]\s*\d{{1,2}})?(?:,?\s+\d{{4}})?|\s+\d{{4}})|'
     r'(?:19|20)\d{2}'
     r')\b',
     re.IGNORECASE,
@@ -20,6 +24,42 @@ _JUNK_ENTITIES = (
     'publication date',
     'quick answer date',
 )
+
+
+_STOPWORDS = frozenset({
+    'a', 'an', 'the', 'in', 'on', 'at', 'to', 'for', 'of', 'with', 'after',
+    'into', 'from', 'and', 'or', 'by', 'as', 'was', 'were', 'is', 'are',
+    'had', 'has', 'have', 'that', 'this', 'his', 'her', 'their', 'its',
+    'following', 'connection', 'about',
+})
+
+
+def _fact_tokens(text: str) -> set[str]:
+    cleaned = re.sub(r"'s\b", '', (text or '').lower())
+    words = re.findall(r'[a-z0-9]+', cleaned)
+    return {w for w in words if (w not in _STOPWORDS and (len(w) > 1 or w.isdigit()))}
+
+
+def _is_near_duplicate(tokens_a: set[str], tokens_b: set[str]) -> bool:
+    if not tokens_a or not tokens_b:
+        return False
+    inter = len(tokens_a & tokens_b)
+    if inter == 0:
+        return False
+    union = len(tokens_a | tokens_b)
+    min_len = min(len(tokens_a), len(tokens_b))
+    return (inter / union) >= 0.72 or (inter >= 4 and (inter / min_len) >= 0.85)
+
+
+def _fact_quality_score(fact: dict) -> tuple:
+    src = fact.get('source') or ''
+    return (
+        1 if src.startswith('http') else 0,
+        1 if src else 0,
+        1 if fact.get('conflict_resolved') else 0,
+        1 if fact.get('timestamp') else 0,
+        len(fact.get('value') or ''),
+    )
 
 
 def _extract_date_str(text: str) -> str:
@@ -48,6 +88,7 @@ def normalize_facts_timeline(facts: list, default_date: str = '') -> List[dict]:
     """
     seen = set()
     normalized = []
+    kept_tokens = []
 
     for item in facts or []:
         if not isinstance(item, dict):
@@ -72,15 +113,39 @@ def normalize_facts_timeline(facts: list, default_date: str = '') -> List[dict]:
             continue
         seen.add(key)
 
-        normalized.append(
-            {
-                'entity': entity,
-                'value': value,
-                'timestamp': ts,
-                'source': str(item.get('source') or '').strip(),
-                'conflict_resolved': bool(item.get('conflict_resolved', False)),
-            }
-        )
+        candidate = {
+            'entity': entity,
+            'value': value,
+            'timestamp': ts,
+            'source': str(item.get('source') or '').strip(),
+            'conflict_resolved': bool(item.get('conflict_resolved', False)),
+        }
+        cand_ent_tokens = _fact_tokens(entity)
+        cand_val_tokens = _fact_tokens(value)
+
+        dup_idx = None
+        for idx, (kept_ent, kept_val) in enumerate(kept_tokens):
+            same_or_overlapping_entity = (
+                entity.lower() == normalized[idx]['entity'].lower()
+                or bool(cand_ent_tokens & kept_ent)
+            )
+            val_inter = len(cand_val_tokens & kept_val)
+            val_union = len(cand_val_tokens | kept_val)
+            very_high_val_match = bool(val_union and (val_inter / val_union) >= 0.88)
+            if very_high_val_match or (
+                same_or_overlapping_entity and _is_near_duplicate(cand_val_tokens, kept_val)
+            ):
+                dup_idx = idx
+                break
+
+        if dup_idx is not None:
+            if _fact_quality_score(candidate) > _fact_quality_score(normalized[dup_idx]):
+                normalized[dup_idx] = candidate
+                kept_tokens[dup_idx] = (cand_ent_tokens, cand_val_tokens)
+            continue
+
+        normalized.append(candidate)
+        kept_tokens.append((cand_ent_tokens, cand_val_tokens))
 
     normalized.sort(key=lambda f: _sort_key(f['timestamp']))
     return normalized

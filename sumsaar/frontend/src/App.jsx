@@ -2,15 +2,20 @@ import { useEffect, useState } from 'react';
 import { Alert, Button, Card, Container, Spinner } from 'react-bootstrap';
 import { api } from './api/client';
 import ArticleDetail from './components/ArticleDetail';
+import CompliancePage from './components/CompliancePage';
 import NavbarBar from './components/NavbarBar';
 import OpsConsole from './components/OpsConsole';
 import ProfilePage from './components/ProfilePage';
 import ReaderFeed from './components/ReaderFeed';
 import { LoginModal, PreferencesModal } from './components/ReaderModals';
+import SiteFooter from './components/SiteFooter';
+import WorldMapExplorer from './components/WorldMapExplorer';
 import { ALL_TOPICS } from './constants/topics';
+import { initUmami, trackEvent, trackPageView } from './utils/analytics';
 import { mapArticle } from './utils/mappers';
 
 const VALID_PAGE_SIZES = [4, 8, 12, 24, 40];
+const VALID_TIMELINE_PAGE_SIZES = [5, 10, 20, 50];
 
 function readPageSizeCookie() {
   if (typeof document === 'undefined') return 8;
@@ -24,25 +29,41 @@ function writePageSizeCookie(size) {
   document.cookie = `sumsaar_page_size=${size}; path=/; max-age=31536000; SameSite=Lax`;
 }
 
-function parseRoute(pathname) {
-  const parts = pathname.replace(/^\/+|\/+$/g, '').split('/').filter(Boolean);
+export function parseRoute(pathname, search = '') {
+  const [cleanPath, inlineSearch] = String(pathname || '/').split('?');
+  const params = new URLSearchParams(search || (inlineSearch ? `?${inlineSearch}` : ''));
+  const parsedPage = Number(params.get('page'));
+  const page = Number.isFinite(parsedPage) && parsedPage >= 1 ? Math.floor(parsedPage) : 1;
+  const parts = cleanPath.replace(/^\/+|\/+$/g, '').split('/').filter(Boolean);
   if (parts[0] === 'articles' && parts[1]) {
-    return { mode: 'reader', storyId: Number(parts[1]) || null, opsTab: 'overview', feedMode: 'all' };
+    return { mode: 'reader', storyId: Number(parts[1]) || null, opsTab: 'overview', feedMode: 'all', page: 1 };
   }
   if (parts[0] === 'for-you') {
-    return { mode: 'reader', storyId: null, opsTab: 'overview', feedMode: 'following' };
+    return { mode: 'reader', storyId: null, opsTab: 'overview', feedMode: 'following', page };
   }
   if (parts[0] === 'ops') {
-    return { mode: 'ops', storyId: null, opsTab: parts[1] || 'overview', feedMode: 'all' };
+    return { mode: 'ops', storyId: null, opsTab: parts[1] || 'overview', feedMode: 'all', page: 1 };
   }
   if (parts[0] === 'profile') {
-    return { mode: 'profile', storyId: null, opsTab: 'overview', feedMode: 'all' };
+    return { mode: 'profile', storyId: null, opsTab: 'overview', feedMode: 'all', page: 1 };
   }
-  return { mode: 'reader', storyId: null, opsTab: 'overview', feedMode: 'all' };
+  if (parts[0] === 'map') {
+    return { mode: 'map', storyId: null, opsTab: 'overview', feedMode: 'all', page: 1 };
+  }
+  if (['about', 'publishers', 'terms', 'privacy'].includes(parts[0])) {
+    return { mode: parts[0], storyId: null, opsTab: 'overview', feedMode: 'all', page: 1 };
+  }
+  if (parts[0] === 'bot') {
+    return { mode: 'publishers', storyId: null, opsTab: 'overview', feedMode: 'all', page: 1 };
+  }
+  return { mode: 'reader', storyId: null, opsTab: 'overview', feedMode: 'all', page };
 }
 
 export default function App() {
-  const initialRoute = parseRoute(typeof window !== 'undefined' ? window.location.pathname : '/');
+  const initialRoute = parseRoute(
+    typeof window !== 'undefined' ? window.location.pathname : '/',
+    typeof window !== 'undefined' ? window.location.search : ''
+  );
   const [theme, setTheme] = useState(
     () => (typeof window !== 'undefined' && localStorage.getItem('sumsaar-theme')) || 'light'
   );
@@ -65,7 +86,12 @@ export default function App() {
   const [showPrefs, setShowPrefs] = useState(false);
   const [topTopicsCount, setTopTopicsCount] = useState(12);
   const [pageSize, setPageSize] = useState(readPageSizeCookie);
-  const [serverPage, setServerPage] = useState(1);
+  const [timelinePageSize, setTimelinePageSize] = useState(() => {
+    if (typeof window === 'undefined') return 10;
+    const saved = Number(localStorage.getItem('sumsaar-timeline-page-size'));
+    return VALID_TIMELINE_PAGE_SIZES.includes(saved) ? saved : 10;
+  });
+  const [serverPage, setServerPage] = useState(initialRoute.page || 1);
   const [serverTotalCount, setServerTotalCount] = useState(0);
   const [apiConnected, setApiConnected] = useState(false);
   const [searchResults, setSearchResults] = useState(null);
@@ -86,14 +112,40 @@ export default function App() {
     localStorage.setItem('sumsaar-theme', theme);
   }, [theme]);
 
+  useEffect(() => {
+    initUmami();
+  }, []);
+
+  useEffect(() => {
+    trackPageView(typeof window !== 'undefined' ? window.location.pathname : '/');
+    if (selectedStoryId) {
+      trackEvent('article_open', { article_id: selectedStoryId });
+    }
+  }, [activeMode, selectedStoryId]);
+
+  const handleServerPageChange = (nextPage, replace = false) => {
+    const validPage = Math.max(1, Number(nextPage) || 1);
+    setServerPage(validPage);
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      if (validPage > 1) url.searchParams.set('page', String(validPage));
+      else url.searchParams.delete('page');
+      const target = `${url.pathname}${url.search}`;
+      if (`${window.location.pathname}${window.location.search}` !== target) {
+        window.history[replace ? 'replaceState' : 'pushState']({}, '', target);
+      }
+    }
+  };
+
   const navigate = (path) => {
-    if (window.location.pathname !== path) {
+    if (`${window.location.pathname}${window.location.search}` !== path) {
       window.history.pushState({}, '', path);
     }
     const next = parseRoute(path);
     setActiveMode(next.mode);
     setSelectedStoryId(next.storyId);
     setOpsTab(next.opsTab);
+    setServerPage(next.page || 1);
     if (next.mode === 'reader' && !next.storyId) {
       setFeedMode(next.feedMode || 'all');
     }
@@ -101,10 +153,11 @@ export default function App() {
 
   useEffect(() => {
     const onPopState = () => {
-      const next = parseRoute(window.location.pathname);
+      const next = parseRoute(window.location.pathname, window.location.search);
       setActiveMode(next.mode);
       setSelectedStoryId(next.storyId);
       setOpsTab(next.opsTab);
+      setServerPage(next.page || 1);
       if (next.mode === 'reader' && !next.storyId) {
         setFeedMode(next.feedMode || 'all');
       }
@@ -142,6 +195,11 @@ export default function App() {
       setPageSize(ps);
       writePageSizeCookie(ps);
     }
+    const tps = Number(prefs.ui_preferences?.timeline_page_size);
+    if (VALID_TIMELINE_PAGE_SIZES.includes(tps)) {
+      setTimelinePageSize(tps);
+      if (typeof window !== 'undefined') localStorage.setItem('sumsaar-timeline-page-size', String(tps));
+    }
     if (prefs.default_sort) setSortOrder(prefs.default_sort);
     if (prefs.theme === 'light' || prefs.theme === 'dark') setTheme(prefs.theme);
   };
@@ -154,7 +212,7 @@ export default function App() {
         if (!active) return;
         setApiConnected(true);
         const [articlesRes, sourcesRes, rawRes, authRes, cfgRes, topicsRes] = await Promise.all([
-          api.getArticles({ page_size: 50 }),
+          api.getArticles({ page: initialRoute.page || 1, page_size: pageSize }),
           api.getSources({ page_size: 100 }).catch(() => []),
           api.getRawArticles({ page_size: 50 }).catch(() => ({ results: [] })),
           api.authMe().catch(() => null),
@@ -264,7 +322,7 @@ export default function App() {
       return;
     }
     let active = true;
-    const params = { sort: sortOrder, page: serverPage, page_size: 50 };
+    const params = { sort: sortOrder, page: serverPage, page_size: pageSize };
     if (selectedTopic !== 'All') {
       params.topic = selectedTopic;
     }
@@ -303,7 +361,7 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [selectedTopic, statusFilter, sortOrder, wireMode, feedMode, followedTopics, dateFrom, dateTo, serverPage, apiConnected]);
+  }, [selectedTopic, statusFilter, sortOrder, wireMode, feedMode, followedTopics, dateFrom, dateTo, serverPage, pageSize, apiConnected]);
 
   const toggleTheme = () => {
     const next = theme === 'dark' ? 'light' : 'dark';
@@ -333,19 +391,42 @@ export default function App() {
   const isSignedIn = Boolean(user && (user.authenticated || user.username));
 
   const handleToggleLike = (id) => {
-    updateStoryInState(id, (s) => ({
-      ...s,
-      liked: !s.liked,
-      likes: s.liked ? Math.max(0, (s.likes || 1) - 1) : (s.likes || 0) + 1,
-    }));
+    const prev = allLoadedStories.find((s) => s.id === id);
+    updateStoryInState(id, (s) => {
+      const nextLiked = !s.liked;
+      return {
+        ...s,
+        liked: nextLiked,
+        likes: nextLiked ? (s.likes || 0) + 1 : Math.max(0, (s.likes || 1) - 1),
+        downvoted: nextLiked ? false : s.downvoted,
+        downvotes:
+          nextLiked && s.downvoted ? Math.max(0, (s.downvotes || 1) - 1) : s.downvotes || 0,
+      };
+    });
     if (apiConnected && isSignedIn) {
       api.interactArticle(id, 'like').catch(() => {
-        updateStoryInState(id, (s) => ({
-          ...s,
-          liked: !s.liked,
-          likes: s.liked ? Math.max(0, (s.likes || 1) - 1) : (s.likes || 0) + 1,
-        }));
+        if (prev) updateStoryInState(id, () => prev);
         setAppError('Failed to update like.');
+      });
+    }
+  };
+
+  const handleToggleDownvote = (id) => {
+    const prev = allLoadedStories.find((s) => s.id === id);
+    updateStoryInState(id, (s) => {
+      const nextDown = !s.downvoted;
+      return {
+        ...s,
+        downvoted: nextDown,
+        downvotes: nextDown ? (s.downvotes || 0) + 1 : Math.max(0, (s.downvotes || 1) - 1),
+        liked: nextDown ? false : s.liked,
+        likes: nextDown && s.liked ? Math.max(0, (s.likes || 1) - 1) : s.likes || 0,
+      };
+    });
+    if (apiConnected && isSignedIn) {
+      api.interactArticle(id, 'downvote').catch(() => {
+        if (prev) updateStoryInState(id, () => prev);
+        setAppError('Failed to update downvote.');
       });
     }
   };
@@ -528,6 +609,7 @@ export default function App() {
         setActiveMode={(mode) => {
           if (mode === 'ops') navigate(`/ops/${opsTab}`);
           else if (mode === 'profile') navigate('/profile');
+          else if (mode === 'map') navigate('/map');
           else navigate('/');
         }}
         theme={theme}
@@ -557,7 +639,7 @@ export default function App() {
           window.scrollTo({ top: 0, behavior: 'smooth' });
           if (apiConnected) {
             api
-              .getArticles({ page_size: 50 })
+              .getArticles({ page_size: pageSize })
               .then((res) => {
                 const list = Array.isArray(res) ? res : res?.results || [];
                 setStories(list.map(mapArticle));
@@ -583,14 +665,32 @@ export default function App() {
           selectedStory ? (
             <ArticleDetail
               story={selectedStory}
+              isAdmin={Boolean(user?.is_staff)}
+              timelinePageSize={timelinePageSize}
+              onTimelinePageSizeChange={(nextSize) => {
+                const valid = VALID_TIMELINE_PAGE_SIZES.includes(Number(nextSize))
+                  ? Number(nextSize)
+                  : 10;
+                setTimelinePageSize(valid);
+                if (typeof window !== 'undefined') {
+                  localStorage.setItem('sumsaar-timeline-page-size', String(valid));
+                }
+                if (apiConnected && user) {
+                  api
+                    .savePreferences({ ui_preferences: { timeline_page_size: valid } })
+                    .catch(() => {});
+                }
+              }}
               onBack={() => navigate('/')}
               onToggleLike={handleToggleLike}
+              onToggleDownvote={handleToggleDownvote}
               onToggleBookmark={handleToggleBookmark}
               onToggleFollowStory={handleToggleFollowStory}
               onSelectStory={(id) => navigate(`/articles/${id}`)}
             />
           ) : (
             <ReaderFeed
+              isAdmin={Boolean(user?.is_staff)}
               stories={
                 searchResults !== null
                   ? searchResults
@@ -638,6 +738,7 @@ export default function App() {
               }}
               onSelectStory={(s) => navigate(`/articles/${s.id}`)}
               onToggleLike={handleToggleLike}
+              onToggleDownvote={handleToggleDownvote}
               onToggleBookmark={handleToggleBookmark}
               onToggleFollowStory={handleToggleFollowStory}
               pageSize={pageSize}
@@ -661,7 +762,7 @@ export default function App() {
               }}
               serverPage={serverPage}
               serverTotalCount={serverTotalCount}
-              onServerPageChange={setServerPage}
+              onServerPageChange={handleServerPageChange}
             />
           )
         ) : activeMode === 'profile' ? (
@@ -704,6 +805,19 @@ export default function App() {
               api.authLogout().catch(() => {});
               setUser(null);
             }}
+            onBack={() => navigate('/')}
+          />
+        ) : activeMode === 'map' ? (
+          <WorldMapExplorer
+            api={api}
+            apiConnected={apiConnected}
+            onSelectStory={(story) => navigate(`/articles/${story.id}`)}
+            onBack={() => navigate('/')}
+          />
+        ) : ['about', 'publishers', 'terms', 'privacy'].includes(activeMode) ? (
+          <CompliancePage
+            section={activeMode}
+            onSelectSection={(sec) => navigate(`/${sec}`)}
             onBack={() => navigate('/')}
           />
         ) : !user?.is_staff ? (
@@ -808,7 +922,7 @@ export default function App() {
             onRefreshStories={() => {
               if (!apiConnected) return;
               api
-                .getArticles({ page_size: 50, sort: sortOrder })
+                .getArticles({ page_size: pageSize, sort: sortOrder })
                 .then((res) => {
                   const list = Array.isArray(res) ? res : res?.results || [];
                   setStories(list.map(mapArticle));
@@ -871,7 +985,7 @@ export default function App() {
           setUser({ authenticated: true, ...res });
           setShowLogin(false);
           api
-            .getArticles({ page_size: 50, sort: sortOrder })
+            .getArticles({ page_size: pageSize, sort: sortOrder })
             .then((artRes) => {
               const list = Array.isArray(artRes) ? artRes : artRes?.results || [];
               setStories(list.map(mapArticle));
@@ -881,6 +995,8 @@ export default function App() {
           api.getPreferences().then(applyUserPrefs).catch(() => {});
         }}
       />
+
+      <SiteFooter onNavigate={navigate} />
     </div>
   );
 }

@@ -193,6 +193,26 @@ services:
       - "4317:4317"
     restart: unless-stopped
 
+  # --- Analytics Profile Services (Optional Add-on) ---
+  umami:
+    profiles:
+      - analytics
+    logging: *default-logging
+    image: ghcr.io/umami-software/umami:postgresql-latest
+    restart: always
+    env_file:
+      - image_env
+    environment:
+      - DATABASE_URL=${UMAMI_DATABASE_URL:-postgresql://nayak:testing%40123@postgres:5432/umami}
+      - APP_SECRET=${DJANGO_SECRET_KEY:-django-insecure-dev-only-change-in-production}
+      - DISABLE_TELEMETRY=1
+      - DISABLE_UPDATES=1
+    ports:
+      - "127.0.0.1:3010:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
 volumes:
   postgres-data:
     driver: local

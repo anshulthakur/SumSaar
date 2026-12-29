@@ -4,13 +4,14 @@ from django.contrib.auth import authenticate, login, logout
 from django.db import transaction
 from django.middleware.csrf import get_token
 from django.shortcuts import get_object_or_404
+import numpy as np
 from pydantic import BaseModel, ConfigDict, ValidationError
 from rest_framework import permissions, status
 from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
-from chitrapat.models import SynthesizedArticle, UserInteraction, UserProfile
+from chitrapat.models import ArticleVector, SynthesizedArticle, UserInteraction, UserProfile
 
 
 class UIPreferencesSchema(BaseModel):
@@ -19,6 +20,7 @@ class UIPreferencesSchema(BaseModel):
     model_config = ConfigDict(extra='forbid')
 
     page_size: Literal[4, 8, 12, 24, 40] = 8
+    timeline_page_size: Literal[5, 10, 20, 50] = 10
     default_sort: Literal['last_modified', 'newest', 'oldest', 'sources'] = 'last_modified'
     theme: Literal['light', 'dark'] = 'light'
     topic_rank_mode: Literal['hot', 'top', 'latest'] = 'hot'
@@ -148,26 +150,55 @@ class UserPreferencesView(APIView):
             return Response(_serialize_preferences(profile))
 
 
+def _update_interest_vector(user, article: SynthesizedArticle, weight: float) -> None:
+    """Asymmetrically shift UserProfile.interest_vector (+0.15 like, -0.25 downvote)."""
+    vec_obj = ArticleVector.objects.filter(article=article).first()
+    if vec_obj is None or vec_obj.embedding is None:
+        return
+    art_vec = np.array(vec_obj.embedding, dtype=np.float32)
+    profile, _ = UserProfile.objects.get_or_create(user=user)
+    if profile.interest_vector is not None:
+        cur = np.array(profile.interest_vector, dtype=np.float32)
+        updated = cur + (weight * art_vec)
+    else:
+        updated = weight * art_vec
+    norm = float(np.linalg.norm(updated))
+    if norm > 1e-6:
+        updated = updated / norm
+    profile.interest_vector = updated.tolist()
+    profile.save(update_fields=['interest_vector'])
+
+
 class ArticleInteractionView(APIView):
-    """Record or toggle a user interaction (like, bookmark, click) on an article."""
+    """Record or toggle a user interaction (like, downvote, bookmark, follow, click) on an article."""
 
     permission_classes = [permissions.IsAuthenticated]
 
     def post(self, request, pk):
         article = get_object_or_404(SynthesizedArticle, pk=pk)
         itype = request.data.get('interaction_type', 'like')
-        if itype not in ('like', 'bookmark', 'follow', 'click'):
+        if itype not in ('like', 'downvote', 'bookmark', 'follow', 'click'):
             return Response(
                 {'detail': 'Invalid interaction_type.'},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        if itype in ('like', 'bookmark', 'follow'):
+        if itype in ('like', 'downvote', 'bookmark', 'follow'):
             existing = UserInteraction.objects.filter(
                 user=request.user, article=article, interaction_type=itype
             )
             if existing.exists():
                 existing.delete()
                 return Response({'active': False, 'interaction_type': itype})
+        if itype == 'like':
+            UserInteraction.objects.filter(
+                user=request.user, article=article, interaction_type='downvote'
+            ).delete()
+            _update_interest_vector(request.user, article, +0.15)
+        elif itype == 'downvote':
+            UserInteraction.objects.filter(
+                user=request.user, article=article, interaction_type='like'
+            ).delete()
+            _update_interest_vector(request.user, article, -0.25)
         UserInteraction.objects.create(
             user=request.user, article=article, interaction_type=itype
         )

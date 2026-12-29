@@ -3,6 +3,7 @@ from datetime import timedelta
 import json
 import logging
 import os
+import re
 import time
 
 import django
@@ -18,6 +19,7 @@ from django.db.models import Q
 from django.utils import timezone
 from pgvector.django import CosineDistance
 
+from chitrapat.geo import normalize_countries_list
 from chitrapat.models import (
     ArticleVector,
     ClusterEntity,
@@ -33,6 +35,8 @@ from sumsaar.llm import (
     StoryUpdater,
     Summarizer,
     TimelineReconciler,
+    TldrGenerator,
+    TldrOutput,
 )
 from sumsaar.nlp import (
     embed_text,
@@ -50,7 +54,12 @@ from sumsaar.settings import (
     SIMILARITY_DISTANCE_THRESHOLD,
 )
 from sumsaar.telemetry import init_llm_telemetry, trace_span
-from sumsaar.timeline import normalize_facts_timeline, split_dated_and_context_facts
+from sumsaar.timeline import (
+    _fact_tokens,
+    _sort_key,
+    normalize_facts_timeline,
+    split_dated_and_context_facts,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -119,6 +128,66 @@ def format_tagged_facts(facts: list, urls: list) -> tuple[str, str]:
     return dated_block, context_block
 
 
+def _ensure_tldr(
+    raw_article: RawArticle | None,
+    title: str,
+    text: str,
+    tldr: str,
+    char_limit: int = 1800,
+) -> str:
+    """Return cleaned tldr, or run dedicated TldrGenerator if primary LLM omitted it."""
+    cleaned = _clean_wire_boilerplate(tldr or '', title=title)
+    if cleaned:
+        return cleaned
+    clean_text = _clean_wire_boilerplate(text or '', title=title)
+    if not clean_text:
+        return ''
+    t0 = time.monotonic()
+    try:
+        gen = TldrGenerator()
+        out: TldrOutput = gen.generate(
+            f'Headline: {title}\n\n{clean_text[:char_limit]}',
+            schema_model=TldrOutput,
+        )
+        generated = _clean_wire_boilerplate(out.tldr or '', title=title)
+        if generated:
+            if raw_article is not None:
+                _log_event(
+                    raw_article,
+                    stage='tldr',
+                    outcome='ok',
+                    duration_ms=int((time.monotonic() - t0) * 1000),
+                    detail=f'TldrGenerator created TL;DR for RawArticle #{raw_article.id}',
+                )
+            return generated
+    except Exception as exc:
+        logger.warning('TldrGenerator fallback failed: %s', exc)
+        if raw_article is not None:
+            _log_event(
+                raw_article,
+                stage='tldr',
+                outcome='error',
+                duration_ms=int((time.monotonic() - t0) * 1000),
+                error_code=type(exc).__name__,
+                detail=str(exc),
+            )
+    return ''
+
+
+def _with_tldr(tldr: str, content: str) -> str:
+    """Prepend a concise TL;DR lead block, falling back to the opening 1-2 sentences."""
+    clean_tldr = ' '.join((tldr or '').split()).strip()
+    clean_body = (content or '').strip()
+    if clean_body.lower().startswith('tl;dr:'):
+        return clean_body
+    if not clean_tldr and clean_body:
+        body_no_headings = re.sub(r'^#{1,6}\s+[^\n]+\n+', '', clean_body)
+        clean_tldr = _build_single_source_snippet(body_no_headings, max_chars=220)
+    if not clean_tldr:
+        return clean_body
+    return f'TL;DR: {clean_tldr}\n\n{clean_body}' if clean_body else f'TL;DR: {clean_tldr}'
+
+
 def resynthesize_cluster_article(cluster: StoryCluster, summarizer: Summarizer | None = None) -> bool:
     """Re-synthesize a cluster from primary RawArticles + facts_timeline and refresh all derived indexes."""
     article = cluster.articles.first()
@@ -153,7 +222,8 @@ def resynthesize_cluster_article(cluster: StoryCluster, summarizer: Summarizer |
     )
     with transaction.atomic():
         article.headline = res.title
-        article.content = res.content
+        tldr_val = _ensure_tldr(None, res.title, res.content, res.tldr)
+        article.content = _with_tldr(tldr_val, res.content)
         derived_topics = _derive_topics(res.keywords, f'{res.title}\n{res.content}')
         if derived_topics:
             article.topics = derived_topics
@@ -175,6 +245,37 @@ def resynthesize_cluster_article(cluster: StoryCluster, summarizer: Summarizer |
         _sync_cluster_entities(cluster, f'{res.title}\n{res.content}')
         cluster.save(update_fields=['last_updated'])
     return True
+
+
+_WIRE_META_RE = re.compile(
+    r'^(?:\s*[-–—|•]?\s*(?:'
+    r'(?:Edited|Written|Reported|Updated)\s+by\s*:?\s*[^-–—|\n]{1,60}|'
+    r'(?:Published|Last\s+Updated|Updated)\s+On\s*:?\s*[A-Za-z]+\s+\d{1,2},?\s+\d{4}(?:\s*\|\s*[\d:]+\s*(?:IST|UTC|GMT|EST|PST)?)?'
+    r')\s*)+',
+    re.IGNORECASE,
+)
+
+
+def _clean_wire_boilerplate(text: str, title: str = '') -> str:
+    """Strip repeated headlines and 'Published On / Last Updated On' metadata prefixes."""
+    cleaned = ' '.join((text or '').split()).strip()
+    if title:
+        t_clean = ' '.join(title.split()).strip()
+        if t_clean and cleaned.lower().startswith(t_clean.lower()):
+            cleaned = cleaned[len(t_clean) :].lstrip(' -–—:|')
+    cleaned = _WIRE_META_RE.sub('', cleaned).lstrip(' -–—:|')
+    return cleaned
+
+
+def _build_single_source_snippet(content: str, title: str = '', max_chars: int = 240) -> str:
+    """Fallback 1-2 sentence snippet for singletons when FactExtractor.tldr is empty."""
+    cleaned = _clean_wire_boilerplate(content, title=title)
+    if not cleaned:
+        return ''
+    if len(cleaned) <= max_chars:
+        return cleaned
+    cutoff = cleaned.rfind('. ', 0, max_chars)
+    return cleaned[: cutoff + 1] if cutoff > 60 else cleaned[:max_chars].rstrip() + '...'
 
 
 def _derive_topics(keywords: list, text: str) -> list:
@@ -329,6 +430,11 @@ def process_incoming_article(raw_article_id: int) -> None:
     init_llm_telemetry()
     stack = ExitStack()
     try:
+        sd = raw_article.source_data or {}
+        pub_date = (
+            str(sd.get('date') or sd.get('published') or '').strip()
+            or (raw_article.fetched_at.strftime('%Y-%m-%d') if raw_article.fetched_at else '')
+        )
         stack.enter_context(
             trace_span(
                 'process_incoming_article',
@@ -343,7 +449,6 @@ def process_incoming_article(raw_article_id: int) -> None:
             all_urls = list(dict.fromkeys([*(matched_article.sources or []), raw_article.url]))
             numbered_sources = format_numbered_sources(all_urls)
             source_num = all_urls.index(raw_article.url) + 1
-            pub_date = (raw_article.source_data or {}).get('date', '')
 
             # Step 1: Extract dated events & undated context facts from the incoming article
             step1_start = time.monotonic()
@@ -373,20 +478,12 @@ def process_incoming_article(raw_article_id: int) -> None:
             existing_facts = list(matched_article.facts_timeline or [])
             if existing_facts and extracted_facts_list:
                 reconciler = TimelineReconciler()
-                reconciled: FactExtractorOutput = reconciler.generate(
-                    (
-                        f'Existing Timeline & Context:\n{json.dumps(existing_facts[-40:])}\n\n'
-                        f'New Facts (from [{source_num}] {raw_article.url}):\n'
-                        f'{json.dumps(extracted_facts_list)}'
-                    ),
-                    schema_model=FactExtractorOutput,
-                )
-                reconciled_list = [
-                    {**f.model_dump(), 'source': f.source or raw_article.url}
-                    for f in reconciled.facts
-                ]
-                merged_timeline = normalize_facts_timeline(
-                    reconciled_list if reconciled_list else existing_facts + extracted_facts_list
+                merged_timeline = _reconcile_facts_chunked(
+                    existing_facts=existing_facts,
+                    extracted_facts_list=extracted_facts_list,
+                    raw_article_url=raw_article.url,
+                    source_num=source_num,
+                    reconciler=reconciler,
                 )
                 _log_event(
                     raw_article,
@@ -418,7 +515,10 @@ def process_incoming_article(raw_article_id: int) -> None:
 
             with transaction.atomic():
                 matched_article.headline = updated.title
-                matched_article.content = updated.content
+                tldr_val = _ensure_tldr(
+                    raw_article, updated.title, updated.content, updated.tldr
+                )
+                matched_article.content = _with_tldr(tldr_val, updated.content)
                 derived_topics = _derive_topics(
                     updated.keywords, f'{updated.title}\n{updated.content}'
                 )
@@ -434,6 +534,10 @@ def process_incoming_article(raw_article_id: int) -> None:
                 ):
                     matched_article.lead_image = incoming_img
                 matched_article.facts_timeline = merged_timeline
+                if extracted.primary_countries:
+                    matched_article.countries = normalize_countries_list(
+                        [*(matched_article.countries or []), *extracted.primary_countries]
+                    )
                 if raw_article.url not in matched_article.sources:
                     matched_article.sources = [*matched_article.sources, raw_article.url]
                 matched_article.save()
@@ -460,24 +564,61 @@ def process_incoming_article(raw_article_id: int) -> None:
                 detail=f'StoryUpdater merged RawArticle #{raw_article.id} into Cluster #{matched_article.cluster_id}',
             )
         else:
-            summarizer = Summarizer()
-            summary: LLMArticle = summarizer.generate(
-                f'Numbered Sources:\n[1] {raw_article.url} — {title}\n\n{content}',
-                schema_model=LLMArticle,
-            )
-            timeline = normalize_facts_timeline(
-                [f.model_dump() for f in summary.facts_timeline]
-            )
+            min_sources = int(get_runtime_config('MIN_SOURCES_FOR_FULL_SYNTHESIS', 2))
+            if min_sources > 1:
+                fact_extractor = FactExtractor()
+                extracted: FactExtractorOutput = fact_extractor.generate(
+                    (
+                        f'Source URL: {raw_article.url}\n'
+                        f'Published Date: {pub_date}\n'
+                        f'Title: {title}\n\n'
+                        f'{content}'
+                    ),
+                    schema_model=FactExtractorOutput,
+                )
+                timeline = normalize_facts_timeline(
+                    [{**f.model_dump(), 'source': raw_article.url} for f in extracted.facts]
+                )
+                article_title = title or 'Developing Wire Report'
+                tldr_text = _ensure_tldr(
+                    raw_article, article_title, content, extracted.tldr
+                ) or _build_single_source_snippet(content, title=article_title)
+                article_body = _with_tldr(tldr_text, '')
+                fact_text = ' '.join(f'{f.entity} {f.value}' for f in extracted.facts)
+                topics = _derive_topics([], f'{article_title}\n{fact_text}')
+                article_countries = normalize_countries_list(extracted.primary_countries)
+                detail_msg = (
+                    f'FactExtractor created singleton (TL;DR + {len(timeline)} fact(s))'
+                )
+            else:
+                summarizer = Summarizer()
+                summary: LLMArticle = summarizer.generate(
+                    (
+                        f'Published Date: {pub_date}\n'
+                        f'Numbered Sources:\n[1] {raw_article.url} — {title}\n\n{content}'
+                    ),
+                    schema_model=LLMArticle,
+                )
+                timeline = normalize_facts_timeline(
+                    [f.model_dump() for f in summary.facts_timeline]
+                )
+                article_title = summary.title
+                tldr_val = _ensure_tldr(
+                    raw_article, article_title, summary.content, summary.tldr
+                )
+                article_body = _with_tldr(tldr_val, summary.content)
+                topics = _derive_topics(summary.keywords, f'{article_title}\n{article_body}')
+                article_countries = normalize_countries_list(summary.primary_countries)
+                detail_msg = 'Summarizer created'
 
             with transaction.atomic():
-                cluster = StoryCluster.objects.create(title=summary.title)
+                cluster = StoryCluster.objects.create(title=article_title)
                 new_article = SynthesizedArticle.objects.create(
                     cluster=cluster,
-                    headline=summary.title,
-                    content=summary.content,
-                    topics=_derive_topics(
-                        summary.keywords, f'{summary.title}\n{summary.content}'
-                    ),
+                    headline=article_title,
+                    content=article_body,
+                    topics=topics,
+                    countries=article_countries,
                     lead_image=_extract_lead_image_payload(raw_article),
                     sources=[raw_article.url],
                     facts_timeline=timeline,
@@ -490,14 +631,14 @@ def process_incoming_article(raw_article_id: int) -> None:
                     embedding_model=EMBEDDING_MODEL,
                     embedding=embedding,
                 )
-                _sync_cluster_entities(cluster, f'{summary.title}\n{summary.content}')
+                _sync_cluster_entities(cluster, f'{article_title}\n{article_body}')
 
             _log_event(
                 raw_article,
                 stage='llm',
                 outcome='ok',
                 duration_ms=int((time.monotonic() - start) * 1000),
-                detail=f'Summarizer created Cluster #{cluster.id} / Article #{new_article.id}',
+                detail=f'{detail_msg} Cluster #{cluster.id} / Article #{new_article.id}',
             )
     except Exception as exc:
         _log_event(
@@ -511,6 +652,123 @@ def process_incoming_article(raw_article_id: int) -> None:
         raise
     finally:
         stack.close()
+
+
+def _chunk_facts_by_budget(existing_facts: list[dict], char_budget: int) -> list[list[dict]]:
+    """Partition normalized existing facts into chronological chunks within char_budget."""
+    chunks: list[list[dict]] = []
+    current: list[dict] = []
+    used = 0
+    for fact in existing_facts:
+        cost = len(json.dumps(fact))
+        if current and (used + cost) > char_budget:
+            chunks.append(current)
+            current = [fact]
+            used = cost
+        else:
+            current.append(fact)
+            used += cost
+    if current:
+        chunks.append(current)
+    return chunks
+
+
+def _reconcile_facts_chunked(
+    existing_facts: list[dict],
+    extracted_facts_list: list[dict],
+    raw_article_url: str,
+    source_num: int,
+    reconciler: TimelineReconciler,
+) -> list[dict]:
+    """
+    Reconcile incoming facts against existing_facts, routing only relevant
+    chronological/entity-overlapping chunks to TimelineReconciler when larger than num_ctx.
+    """
+    reconcile_budget = max(4000, reconciler.num_ctx * 2)
+    chunks = _chunk_facts_by_budget(existing_facts, reconcile_budget)
+    if len(chunks) <= 1:
+        reconciled: FactExtractorOutput = reconciler.generate(
+            (
+                f'Existing Timeline & Context:\n{json.dumps(chunks[0] if chunks else [])}\n\n'
+                f'New Facts (from [{source_num}] {raw_article_url}):\n'
+                f'{json.dumps(extracted_facts_list)}'
+            ),
+            schema_model=FactExtractorOutput,
+        )
+        reconciled_list = [
+            {**f.model_dump(), 'source': f.source or raw_article_url}
+            for f in reconciled.facts
+        ]
+        return normalize_facts_timeline(
+            reconciled_list if reconciled_list else existing_facts + extracted_facts_list
+        )
+
+    chunk_meta = []
+    for chunk in chunks:
+        dts = [_sort_key(str(f.get('timestamp') or '')) for f in chunk]
+        dated_dts = [dt for flag, dt in dts if flag == 0]
+        ent_tokens = set()
+        for f in chunk:
+            ent_tokens |= _fact_tokens(str(f.get('entity') or ''))
+        chunk_meta.append(
+            {
+                'min_dt': min(dated_dts) if dated_dts else None,
+                'max_dt': max(dated_dts) if dated_dts else None,
+                'ent_tokens': ent_tokens,
+            }
+        )
+
+    routed_by_chunk: dict[int, list[dict]] = {}
+    for nf in extracted_facts_list:
+        flag, nf_dt = _sort_key(str(nf.get('timestamp') or ''))
+        nf_ent = _fact_tokens(str(nf.get('entity') or ''))
+        matched_indices = set()
+        if flag == 0:
+            # Route to any chunk whose date range covers nf_dt, or nearest dated chunk
+            for idx, meta in enumerate(chunk_meta):
+                if meta['min_dt'] and meta['max_dt'] and meta['min_dt'] <= nf_dt <= meta['max_dt']:
+                    matched_indices.add(idx)
+            if not matched_indices:
+                dated_indices = [i for i, m in enumerate(chunk_meta) if m['min_dt'] is not None]
+                if dated_indices:
+                    nearest = min(
+                        dated_indices,
+                        key=lambda i: min(
+                            abs((nf_dt - chunk_meta[i]['min_dt']).total_seconds()),
+                            abs((nf_dt - chunk_meta[i]['max_dt']).total_seconds()),
+                        ),
+                    )
+                    matched_indices.add(nearest)
+        if nf_ent:
+            for idx, meta in enumerate(chunk_meta):
+                if nf_ent & meta['ent_tokens']:
+                    matched_indices.add(idx)
+        if not matched_indices:
+            matched_indices.add(len(chunks) - 1)
+        for idx in matched_indices:
+            routed_by_chunk.setdefault(idx, []).append(nf)
+
+    combined: list[dict] = []
+    for idx, chunk in enumerate(chunks):
+        routed = routed_by_chunk.get(idx)
+        if not routed:
+            combined.extend(chunk)
+            continue
+        reconciled = reconciler.generate(
+            (
+                f'Existing Timeline & Context:\n{json.dumps(chunk)}\n\n'
+                f'New Facts (from [{source_num}] {raw_article_url}):\n'
+                f'{json.dumps(routed)}'
+            ),
+            schema_model=FactExtractorOutput,
+        )
+        reconciled_list = [
+            {**f.model_dump(), 'source': f.source or raw_article_url}
+            for f in reconciled.facts
+        ]
+        combined.extend(reconciled_list if reconciled_list else chunk + routed)
+
+    return normalize_facts_timeline(combined)
 
 
 def _merge_facts_timelines(facts_a: list, facts_b: list) -> list:
@@ -667,7 +925,8 @@ def compact_developing_clusters_core(
         with transaction.atomic():
             merged_sources, _, _ = merge_clusters_db(art_a, to_absorb)
             art_a.headline = res.title
-            art_a.content = res.content
+            tldr_val = _ensure_tldr(None, res.title, res.content, res.tldr)
+            art_a.content = _with_tldr(tldr_val, res.content)
             art_a.facts_timeline = final_timeline
             art_a.topics = _derive_topics(res.keywords, f'{res.title}\n{res.content}')
             art_a.save()

@@ -114,3 +114,14 @@ This file tracks the stepwise implementation plan to stabilize SumSaar and make 
 
 ### J. Expanded Test Coverage
 - [x] **Backend, Pipeline & Frontend tests:** Added `ExpandedCoverageTests` in `chitrapat/tests.py` (`test_ops_require_auth_and_raw_article_permissions`, `test_auth_me_login_logout_and_hybrid_search_flags`, `test_rate_limiter_crawler_and_llm_role_overrides`) and Section J UI tests in `AppSmoke.test.jsx` (`OpsSourcesTab`, `OpsWorkbenchTab`, `LoginModal`, `ClusterGraph`, `api/client.js`). Verified full suite (`24` backend tests OK, `14` Vitest tests + Vite build OK).
+
+### K. Downvote Feedback & Content Gathering Analytics
+- [x] **Downvote preference learning & Ops feedback analytics:** Added mutually-exclusive post downvoting (`UserInteraction`, asymmetric `UserProfile.interest_vector` updates, and `For You` suppression) plus `GET /api/analytics/feedback/` and **Most Downvoted Topics / Clusters** tables in `OpsAnalyticsTab.jsx`.
+
+### L. Compliance Pages, Legal Guardrails & Umami Web Analytics
+- [x] **Phase 1 — Compliance & Attribution UI:** Added `SiteFooter.jsx` and `CompliancePage.jsx` (`/about`, `/publishers`/`/bot`, `/terms`, `/privacy` with Umami opt-out), env-configurable `sumsaar.com` / `support@sumsaar.com` / `narada-bot`, and AI disclaimer + **Read Full Coverage** outbound links in `ArticleDetail.jsx`.
+- [x] **Phase 2 — Ingestion & Content Guardrails:** Added `sumsaar/ingestion/compliance.py` (`narada-bot` User-Agent, cached `robots.txt` check, `noai`/`noimageai` directive check), `MIN_SOURCES_FOR_FULL_SYNTHESIS` single-source snippet guardrail (preserving `FactExtractor` `facts_timeline`), and `ENABLE_SCRAPED_IMAGES` toggle.
+- [x] **Phase 3 — Umami Analytics Profile & Tracking:** Added `umami` service under `profiles: ["analytics"]` (`127.0.0.1:3010:3000`) in `docker/docker-compose.yml`, `src/utils/analytics.js` (SPA route views, `outbound_publisher_click`, `citation_click`, `article_open`), and Umami link in `OpsAnalyticsTab.jsx`.
+
+### M. Interactive World Map Explorer
+- [x] **Backend & Frontend World Map:** Added `chitrapat/geo.py`, `GET /api/map/countries/`, `?countries=&countries_mode=any|all` filtering in `SynthesizedArticleListView`, `WorldMapExplorer.jsx` (`d3-geo` + `topojson-client` + `world-atlas`, `Ctrl+Click` & touch `Multi-select` mode, zoom/pan, quick picker, `Any`/`All` toggle, inline story feed), and moved **Operations Console** into the admin Profile dropdown in `NavbarBar.jsx`.

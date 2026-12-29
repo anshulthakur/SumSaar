@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
 import { Badge, Button, ButtonGroup, Card, Col, Form, Pagination, Row } from 'react-bootstrap';
-import { ALL_TOPICS } from '../constants/topics';
+import { ALL_TOPICS, storyMatchesTopic } from '../constants/topics';
 
 export default function ReaderFeed({
+  isAdmin = false,
   stories,
   availableTopics = ALL_TOPICS,
   topTopicsCount = 12,
@@ -19,6 +20,7 @@ export default function ReaderFeed({
   onToggleExcludeTopic,
   onSelectStory,
   onToggleLike,
+  onToggleDownvote,
   onToggleBookmark,
   onToggleFollowStory,
   pageSize: controlledPageSize,
@@ -95,12 +97,12 @@ export default function ReaderFeed({
 
   const filtered = stories
     .filter((s) => {
-      if (excludedTopics.some((t) => s.topics.includes(t))) return false;
-      if (selectedTopic !== 'All' && !s.topics.includes(selectedTopic)) return false;
+      if (excludedTopics.some((t) => storyMatchesTopic(s, t))) return false;
+      if (selectedTopic !== 'All' && !storyMatchesTopic(s, selectedTopic)) return false;
       if (statusFilter !== 'all' && s.status !== statusFilter) return false;
       if (wireMode === 'multi' && (s.sources?.length || 0) < 2) return false;
       if (wireMode === 'wires' && (s.sources?.length || 0) !== 1) return false;
-      if (feedMode === 'following' && !s.following && !s.topics.some((t) => followedTopics.includes(t))) {
+      if (feedMode === 'following' && !s.following && !followedTopics.some((t) => storyMatchesTopic(s, t))) {
         return false;
       }
       if (dateFrom && s.updated_iso && s.updated_iso.slice(0, 10) < dateFrom) return false;
@@ -121,10 +123,25 @@ export default function ReaderFeed({
       return (b.id || 0) - (a.id || 0);
     });
 
-  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
-  const safePage = Math.min(currentPage, totalPages);
+  const isServerPaginated = Boolean(onServerPageChange && serverTotalCount > 0);
+  const totalCount = isServerPaginated ? serverTotalCount : filtered.length;
+  const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
+  const safePage = Math.min(isServerPaginated ? serverPage : currentPage, totalPages);
   const startIdx = (safePage - 1) * pageSize;
-  const paginated = filtered.slice(startIdx, startIdx + pageSize);
+  const paginated = isServerPaginated ? filtered : filtered.slice(startIdx, startIdx + pageSize);
+  const goToPage = (p) => {
+    const clamped = Math.max(1, Math.min(totalPages, p));
+    if (isServerPaginated) onServerPageChange(clamped);
+    else setCurrentPage(clamped);
+  };
+
+  const pageNumbers = (() => {
+    if (totalPages <= 7) return Array.from({ length: totalPages }, (_, i) => i + 1);
+    const set = new Set([1, totalPages, safePage - 1, safePage, safePage + 1]);
+    return Array.from(set)
+      .filter((p) => p >= 1 && p <= totalPages)
+      .sort((a, b) => a - b);
+  })();
 
   useEffect(() => {
     setCurrentPage(1);
@@ -138,19 +155,10 @@ export default function ReaderFeed({
     : [];
 
   const topicalSections = showTopicalSections
-    ? followedTopics.map((topic) => {
-        const qTopic = topic.toLowerCase();
-        return {
-          topic,
-          items: filtered
-            .filter(
-              (s) =>
-                (s.topics || []).some((t) => t.toLowerCase().includes(qTopic)) ||
-                (s.headline || '').toLowerCase().includes(qTopic)
-            )
-            .slice(0, 4),
-        };
-      })
+    ? followedTopics.map((topic) => ({
+        topic,
+        items: filtered.filter((s) => storyMatchesTopic(s, topic)).slice(0, 4),
+      }))
     : [];
 
   const renderStoryCard = (story) => (
@@ -224,7 +232,7 @@ export default function ReaderFeed({
                 <i className="bi bi-clock me-1" />
                 {story.read_time}
               </span>
-              {searchQuery.trim() && (
+              {isAdmin && searchQuery.trim() && (
                 <span>
                   RRF: <strong>{story.rrf_score}</strong>
                 </span>
@@ -236,10 +244,20 @@ export default function ReaderFeed({
                 variant={story.liked ? 'primary' : 'outline-secondary'}
                 size="sm"
                 onClick={() => onToggleLike(story.id)}
-                title="Like story"
+                title="Upvote story"
               >
-                <i className="bi bi-hand-thumbs-up me-1" />
+                <i className={story.liked ? 'bi bi-hand-thumbs-up-fill me-1' : 'bi bi-hand-thumbs-up me-1'} />
                 {story.likes}
+              </Button>
+              <Button
+                variant={story.downvoted ? 'danger' : 'outline-secondary'}
+                size="sm"
+                onClick={() => onToggleDownvote?.(story.id)}
+                title="Downvote (show less like this)"
+                aria-label="Downvote story"
+              >
+                <i className={story.downvoted ? 'bi bi-hand-thumbs-down-fill me-1' : 'bi bi-hand-thumbs-down me-1'} />
+                {story.downvotes || 0}
               </Button>
               <Button
                 variant={story.bookmarked ? 'primary' : 'outline-secondary'}
@@ -444,7 +462,15 @@ export default function ReaderFeed({
         <div className="sumsaar-subpanel rounded-3 p-2 px-3 mb-3 d-flex justify-content-between align-items-center small">
           <span>
             <i className="bi bi-stars me-1" style={{ color: 'var(--accent-color)' }} />
-            Hybrid RRF results for <strong>"{searchQuery}"</strong> (BM25 + pgvector cosine)
+            {isAdmin ? (
+              <>
+                Hybrid RRF results for <strong>&quot;{searchQuery}&quot;</strong> (BM25 + pgvector cosine)
+              </>
+            ) : (
+              <>
+                Search results for <strong>&quot;{searchQuery}&quot;</strong>
+              </>
+            )}
           </span>
           <span className="sumsaar-muted">{filtered.length} matched</span>
         </div>
@@ -521,15 +547,18 @@ export default function ReaderFeed({
           <div className="d-flex flex-wrap justify-content-between align-items-center gap-3 mt-4">
             <div className="d-flex align-items-center gap-2 small sumsaar-muted">
               <span>
-                Showing {startIdx + 1}–{Math.min(startIdx + pageSize, filtered.length)} of{' '}
-                {filtered.length} stories
+                Showing {startIdx + 1}–{Math.min(startIdx + paginated.length, totalCount)} of{' '}
+                {totalCount} stories
               </span>
               <Form.Select
                 size="sm"
                 className="sumsaar-input"
                 style={{ width: 'auto' }}
                 value={pageSize}
-                onChange={(e) => setPageSize(Number(e.target.value))}
+                onChange={(e) => {
+                  setPageSize(Number(e.target.value));
+                  if (onServerPageChange) onServerPageChange(1);
+                }}
                 aria-label="Stories per page"
               >
                 <option value={4}>4 / page</option>
@@ -541,47 +570,23 @@ export default function ReaderFeed({
             </div>
 
             <div className="d-flex flex-wrap align-items-center gap-2">
-              {serverTotalCount > stories.length && onServerPageChange && (
-                <div className="d-flex align-items-center gap-1 small sumsaar-muted">
-                  <Button
-                    size="sm"
-                    variant="outline-secondary"
-                    disabled={serverPage <= 1}
-                    onClick={() => onServerPageChange(serverPage - 1)}
-                  >
-                    ‹ Prev 50
-                  </Button>
-                  <span>
-                    Batch {serverPage}/{Math.max(1, Math.ceil(serverTotalCount / 50))} ({serverTotalCount} total)
-                  </span>
-                  <Button
-                    size="sm"
-                    variant="outline-secondary"
-                    disabled={serverPage >= Math.ceil(serverTotalCount / 50)}
-                    onClick={() => onServerPageChange(serverPage + 1)}
-                  >
-                    Next 50 ›
-                  </Button>
-                </div>
-              )}
-
               <Pagination size="sm" className="mb-0">
                 <Pagination.Prev
                   disabled={safePage <= 1}
-                  onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                  onClick={() => goToPage(safePage - 1)}
                 />
-                {Array.from({ length: totalPages }, (_, idx) => idx + 1).map((page) => (
+                {pageNumbers.map((page, idx) => (
                   <Pagination.Item
                     key={page}
                     active={page === safePage}
-                    onClick={() => setCurrentPage(page)}
+                    onClick={() => goToPage(page)}
                   >
-                    {page}
+                    {idx > 0 && page - pageNumbers[idx - 1] > 1 ? `… ${page}` : page}
                   </Pagination.Item>
                 ))}
                 <Pagination.Next
                   disabled={safePage >= totalPages}
-                  onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                  onClick={() => goToPage(safePage + 1)}
                 />
               </Pagination>
             </div>

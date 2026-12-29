@@ -99,19 +99,17 @@ export default function NavbarBar({
                 <i className="bi bi-newspaper me-1" />
                 Reader Feed
               </Nav.Link>
-              {user?.is_staff && (
-                <Nav.Link
-                  active={activeMode === 'ops'}
-                  onClick={() => handleModeSwitch('ops')}
-                  style={{
-                    color: activeMode === 'ops' ? 'var(--accent-color)' : 'var(--text-color)',
-                    fontWeight: activeMode === 'ops' ? 600 : 400,
-                  }}
-                >
-                  <i className="bi bi-cpu me-1" />
-                  Operations Console
-                </Nav.Link>
-              )}
+              <Nav.Link
+                active={activeMode === 'map'}
+                onClick={() => handleModeSwitch('map')}
+                style={{
+                  color: activeMode === 'map' ? 'var(--accent-color)' : 'var(--text-color)',
+                  fontWeight: activeMode === 'map' ? 600 : 400,
+                }}
+              >
+                <i className="bi bi-globe-americas me-1" />
+                World Map
+              </Nav.Link>
             </Nav>
 
             {activeMode === 'reader' && (
@@ -126,7 +124,7 @@ export default function NavbarBar({
                   </InputGroup.Text>
                   <Form.Control
                     type="search"
-                    placeholder="Hybrid search (BM25 + pgvector)..."
+                    placeholder="Search stories, topics, or events..."
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
                     className="sumsaar-input"
@@ -187,6 +185,12 @@ export default function NavbarBar({
                         <i className="bi bi-person-gear me-2" />
                         Profile &amp; Topics
                       </Dropdown.Item>
+                      {user?.is_staff && (
+                        <Dropdown.Item onClick={() => handleModeSwitch('ops')}>
+                          <i className="bi bi-cpu me-2" />
+                          Operations Console
+                        </Dropdown.Item>
+                      )}
                       <Dropdown.Item
                         onClick={() => {
                           onOpenPrefs();

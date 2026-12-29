@@ -11,6 +11,13 @@ import OpsWorkbenchTab from '../components/ops/OpsWorkbenchTab';
 import OpsJobsTab, { formatDuration } from '../components/ops/OpsJobsTab';
 import OpsOverviewTab from '../components/ops/OpsOverviewTab';
 import OpsConfigTab from '../components/ops/OpsConfigTab';
+import OpsAnalyticsTab from '../components/ops/OpsAnalyticsTab';
+import CompliancePage from '../components/CompliancePage';
+import SiteFooter from '../components/SiteFooter';
+import WorldMapExplorer from '../components/WorldMapExplorer';
+import { parseRoute } from '../App';
+import { trackEvent, trackPageView } from '../utils/analytics';
+import { mapArticle } from '../utils/mappers';
 import { api } from '../api/client';
 
 describe('NavbarBar', () => {
@@ -34,6 +41,7 @@ describe('NavbarBar', () => {
     );
 
     expect(screen.getByText('Reader Feed')).toBeInTheDocument();
+    expect(screen.getByText('World Map')).toBeInTheDocument();
     expect(screen.queryByText('Operations Console')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /sign in/i }));
     expect(onOpenLogin).toHaveBeenCalledTimes(1);
@@ -54,17 +62,20 @@ describe('NavbarBar', () => {
         onLogout={vi.fn()}
       />
     );
-    expect(screen.getByText('Operations Console')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /sign in/i })).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /admin/i })).toBeInTheDocument();
+    const adminBtn = screen.getByRole('button', { name: /admin/i });
+    expect(adminBtn).toBeInTheDocument();
+    fireEvent.click(adminBtn);
+    expect(screen.getByText('Operations Console')).toBeInTheDocument();
   });
 });
 
 describe('ArticleDetail', () => {
-  it('paginates facts timeline when more than 5 items exist', () => {
-    const facts = Array.from({ length: 6 }, (_, i) => ({
+  it('paginates facts timeline when more than 10 items exist', () => {
+    const facts = Array.from({ length: 11 }, (_, i) => ({
       entity: `Fact ${i + 1}`,
       value: `Value ${i + 1}`,
+      timestamp: '2026-04-10',
       source: 'Reuters',
       conflict_resolved: false,
     }));
@@ -98,13 +109,13 @@ describe('ArticleDetail', () => {
       />
     );
 
-    expect(screen.getByText(/Value 1/)).toBeInTheDocument();
-    expect(screen.queryByText(/Value 6/)).not.toBeInTheDocument();
+    expect(screen.getAllByText('Value 1').length).toBeGreaterThan(0);
+    expect(screen.queryByText('Value 11')).not.toBeInTheDocument();
 
-    const nextLink = screen.getByText('Next').closest('a');
-    fireEvent.click(nextLink);
+    const nextLinks = screen.getAllByText('Next');
+    fireEvent.click(nextLinks[nextLinks.length - 1].closest('a'));
 
-    expect(screen.getByText(/Value 6/)).toBeInTheDocument();
+    expect(screen.getAllByText('Value 11').length).toBeGreaterThan(0);
   });
 
   it('renders related developing stories and navigates on click', () => {
@@ -895,5 +906,502 @@ describe('Section J Expanded Frontend Coverage', () => {
         ]),
       })
     );
+  });
+
+  it('renders and triggers mutually exclusive Downvote action in ReaderFeed and ArticleDetail', () => {
+    const onToggleDownvote = vi.fn();
+    const onToggleLike = vi.fn();
+    const article = {
+      id: 42,
+      headline: 'Downvotable Story',
+      summary: 'Summary text',
+      topics: ['World'],
+      status: 'developing',
+      updated_iso: '2026-12-29T00:00:00Z',
+      sourceCount: 2,
+      sources: [],
+      likes: 1,
+      liked: false,
+      downvotes: 3,
+      downvoted: true,
+      bookmarked: false,
+    };
+
+    const { unmount } = render(
+      <ReaderFeed
+        stories={[article]}
+        availableTopics={['World']}
+        selectedTopic="All"
+        setSelectedTopic={vi.fn()}
+        statusFilter="all"
+        setStatusFilter={vi.fn()}
+        feedMode="all"
+        setFeedMode={vi.fn()}
+        searchQuery=""
+        followedTopics={[]}
+        excludedTopics={[]}
+        onSelectStory={vi.fn()}
+        onToggleLike={onToggleLike}
+        onToggleDownvote={onToggleDownvote}
+        onToggleBookmark={vi.fn()}
+        onToggleFollowStory={vi.fn()}
+        onToggleFollowTopic={vi.fn()}
+      />
+    );
+
+    const feedDownvoteBtn = screen.getByRole('button', { name: 'Downvote story' });
+    expect(feedDownvoteBtn).toHaveClass('btn-danger');
+    fireEvent.click(feedDownvoteBtn);
+    expect(onToggleDownvote).toHaveBeenCalledWith(42);
+    unmount();
+
+    render(
+      <ArticleDetail
+        story={{ ...article, paragraphs: ['Paragraph 1'], downvoted: false, downvotes: 2, timelines: [], entities: [], related: [] }}
+        onBack={vi.fn()}
+        onToggleLike={onToggleLike}
+        onToggleDownvote={onToggleDownvote}
+        onToggleBookmark={vi.fn()}
+        onSelectStory={vi.fn()}
+      />
+    );
+
+    const detailDownvoteBtn = screen.getByRole('button', { name: 'Downvote story' });
+    expect(detailDownvoteBtn).toHaveClass('btn-outline-secondary');
+    expect(detailDownvoteBtn).toHaveTextContent('Downvote (2)');
+    fireEvent.click(detailDownvoteBtn);
+    expect(onToggleDownvote).toHaveBeenCalledTimes(2);
+    expect(onToggleDownvote).toHaveBeenLastCalledWith(42);
+  });
+
+  it('renders downvoted topics and clusters in OpsAnalyticsTab', () => {
+    const setAnalyticsTimeframe = vi.fn();
+    render(
+      <OpsAnalyticsTab
+        liveKeywords={[{ entity: 'Acme', entity_type: 'ORG', count: 5 }]}
+        liveFeedback={{
+          topics: [{ topic: 'Clickbait', downvotes: 7, likes: 1, downvote_ratio: 0.88, clusters: 2 }],
+          clusters: [
+            {
+              cluster_id: 99,
+              article_id: 101,
+              headline: 'Noisy Rumor Story',
+              status: 'developing',
+              topics: ['Clickbait'],
+              sources: ['Noisy Feed'],
+              downvotes: 5,
+              likes: 0,
+            },
+          ],
+        }}
+        analyticsTimeframe="7d"
+        setAnalyticsTimeframe={setAnalyticsTimeframe}
+      />
+    );
+
+    expect(screen.getByText('Most Downvoted Topics (7d)')).toBeInTheDocument();
+    expect(screen.getByText('Most Downvoted Clusters (7d)')).toBeInTheDocument();
+    expect(screen.getByText('Noisy Rumor Story')).toBeInTheDocument();
+    expect(screen.getByText('Noisy Feed')).toBeInTheDocument();
+    expect(screen.getByText('88%')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '30d' }));
+    expect(setAnalyticsTimeframe).toHaveBeenCalledWith('30d');
+  });
+
+  it('renders SiteFooter, CompliancePage with Umami opt-out, and ArticleDetail attribution', () => {
+    const onNavigate = vi.fn();
+    const { unmount } = render(<SiteFooter onNavigate={onNavigate} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Publishers & Bot' }));
+    expect(onNavigate).toHaveBeenCalledWith('/publishers');
+    unmount();
+
+    const { rerender } = render(
+      <CompliancePage section="publishers" onSelectSection={vi.fn()} onBack={vi.fn()} />
+    );
+    expect(screen.getByText(/narada-bot\/1\.0/i)).toBeInTheDocument();
+    expect(screen.getByText('support@sumsaar.com')).toBeInTheDocument();
+
+    localStorage.removeItem('umami.disabled');
+    rerender(<CompliancePage section="privacy" onSelectSection={vi.fn()} onBack={vi.fn()} />);
+    const toggle = screen.getByLabelText(/Allow anonymous aggregate web analytics/i);
+    expect(toggle).toBeChecked();
+    fireEvent.click(toggle);
+    expect(localStorage.getItem('umami.disabled')).toBe('1');
+    unmount();
+
+    render(
+      <ArticleDetail
+        isAdmin={false}
+        story={{
+          id: 7,
+          headline: 'Attributed Story',
+          paragraphs: ['Fact one [1].'],
+          topics: ['World'],
+          status: 'developing',
+          sources: [{ id: 1, outlet: 'Example Times', url: 'https://example.com/story' }],
+          timelines: [],
+          entities: [],
+          related: [],
+        }}
+        onBack={vi.fn()}
+        onToggleLike={vi.fn()}
+        onToggleBookmark={vi.fn()}
+        onSelectStory={vi.fn()}
+      />
+    );
+    fireEvent.click(screen.getByRole('tab', { name: /Sources \(1\)/i }));
+    expect(screen.queryByRole('button', { name: /Cached Entry/i })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Read at Example Times/i })).toHaveAttribute(
+      'href',
+      'https://example.com/story'
+    );
+  });
+
+  it('tracks Umami events only when not opted out and links Umami in OpsAnalyticsTab', () => {
+    const trackMock = vi.fn();
+    window.umami = { track: trackMock };
+
+    localStorage.removeItem('umami.disabled');
+    trackPageView('/privacy');
+    trackEvent('outbound_publisher_click', { cluster_id: 5 });
+    expect(trackMock).toHaveBeenCalledTimes(2);
+
+    localStorage.setItem('umami.disabled', '1');
+    trackEvent('outbound_publisher_click', { cluster_id: 6 });
+    expect(trackMock).toHaveBeenCalledTimes(2);
+    delete window.umami;
+
+    render(
+      <OpsAnalyticsTab
+        liveKeywords={[]}
+        liveFeedback={{ topics: [], clusters: [] }}
+        analyticsTimeframe="24h"
+        setAnalyticsTimeframe={vi.fn()}
+      />
+    );
+    expect(screen.getByRole('link', { name: /Umami Web Analytics/i })).toHaveAttribute(
+      'href',
+      'http://localhost:3010'
+    );
+  });
+
+  it('supports single click, Ctrl+Click, and touch Multi-select in WorldMapExplorer', async () => {
+    const getCountryMapStats = vi.fn().mockResolvedValue({
+      results: [
+        { code: 'IN', numeric_id: '356', name: 'India', count: 3 },
+        { code: 'US', numeric_id: '840', name: 'United States', count: 2 },
+      ],
+    });
+    const getArticles = vi.fn().mockResolvedValue({
+      count: 25,
+      results: [
+        {
+          id: 501,
+          cluster_id: 51,
+          status: 'developing',
+          headline: 'India-US Tech Summit',
+          content: 'Summary of summit',
+          topics: ['AI & Tech'],
+          sources: ['https://example.com/1'],
+          facts_timeline: [],
+        },
+      ],
+    });
+
+    render(
+      <WorldMapExplorer
+        api={{ getCountryMapStats, getArticles }}
+        apiConnected
+        onSelectStory={vi.fn()}
+        onBack={vi.fn()}
+      />
+    );
+
+    const indiaPath = await screen.findByLabelText('India (3)');
+    fireEvent.click(indiaPath);
+    expect(await screen.findByText('India-US Tech Summit')).toBeInTheDocument();
+    expect(screen.getByText('Page 1 of 2 (25 total)')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Next').closest('a'));
+    expect(getArticles).toHaveBeenLastCalledWith(expect.objectContaining({ page: 2, page_size: 20 }));
+
+    fireEvent.change(screen.getByLabelText('Sort items'), { target: { value: 'sources' } });
+    fireEvent.change(screen.getByLabelText('From date'), {
+      target: { value: '2026-12-01' },
+    });
+    expect(getArticles).toHaveBeenLastCalledWith(
+      expect.objectContaining({ sort: 'sources', date_from: '2026-12-01', page: 1 })
+    );
+
+    const usPath = screen.getByLabelText('United States (2)');
+    fireEvent.click(usPath, { ctrlKey: true });
+    expect(screen.getByRole('button', { name: 'All (AND)' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Multi-select/i }));
+    expect(screen.getByRole('button', { name: /Multi-select: On/i })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+  });
+
+  it('renders markdown headings, lists, and bold text with citations in ArticleDetail and strips markdown in summary', () => {
+    const mapped = mapArticle({
+      id: 77,
+      cluster_id: 77,
+      headline: 'Markdown Briefing',
+      content: '## Key Developments\nCentral bank **raised rates** [1].\n\n- Point A [1]\n- Point B',
+      topics: ['Finance'],
+      sources: ['https://example.com/1'],
+      facts_timeline: [],
+      updated_at: '2026-12-29T00:00:00Z',
+    });
+
+    expect(mapped.summary).not.toContain('##');
+    expect(mapped.summary).toContain('Key Developments');
+
+    render(
+      <ArticleDetail
+        story={{ ...mapped, timelines: [], entities: [], related: [] }}
+        onBack={vi.fn()}
+        onToggleLike={vi.fn()}
+        onToggleBookmark={vi.fn()}
+        onSelectStory={vi.fn()}
+      />
+    );
+
+    expect(screen.getByRole('heading', { name: 'Key Developments' })).toBeInTheDocument();
+    expect(screen.getByText('raised rates').tagName).toBe('STRONG');
+    expect(screen.getByText(/Point A/i).closest('li')).not.toBeNull();
+  });
+
+  it('hides technical search/similarity jargon from non-admin users', () => {
+    const story = {
+      id: 88,
+      cluster_id: 88,
+      headline: 'Clean Reader Story',
+      summary: 'Clean summary',
+      paragraphs: ['Body paragraph.'],
+      topics: ['World'],
+      status: 'developing',
+      updated_at: '2026-12-29',
+      updated_iso: '2026-12-29T00:00:00Z',
+      rrf_score: 0.91,
+      sources: [{ id: 1, outlet: 'Reuters', url: 'https://reuters.com/1', l2_similarity: '0.89' }],
+      facts_timeline: [],
+      related_stories: [{ id: 89, headline: 'Other Story', source_count: 2, similarity: 0.85 }],
+    };
+
+    const { unmount } = render(
+      <ReaderFeed
+        isAdmin={false}
+        stories={[story]}
+        availableTopics={['World']}
+        selectedTopic="All"
+        setSelectedTopic={vi.fn()}
+        statusFilter="all"
+        setStatusFilter={vi.fn()}
+        feedMode="all"
+        setFeedMode={vi.fn()}
+        searchQuery="Clean"
+        followedTopics={[]}
+        excludedTopics={[]}
+        onSelectStory={vi.fn()}
+        onToggleLike={vi.fn()}
+        onToggleBookmark={vi.fn()}
+        onToggleFollowStory={vi.fn()}
+      />
+    );
+
+    expect(screen.queryByText(/BM25/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/RRF:/i)).not.toBeInTheDocument();
+    unmount();
+
+    render(
+      <ArticleDetail
+        isAdmin={false}
+        story={story}
+        onBack={vi.fn()}
+        onToggleLike={vi.fn()}
+        onToggleBookmark={vi.fn()}
+        onSelectStory={vi.fn()}
+      />
+    );
+
+    expect(screen.queryByText(/Cluster #88/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/85%/i)).not.toBeInTheDocument();
+  });
+
+  it('supports main Timeline tab with Hide/Show context and customizable page size', () => {
+    const onTimelinePageSizeChange = vi.fn();
+    const facts = [
+      { entity: 'Dated 1', value: 'Event A', timestamp: '2026-12-28', source: 'Reuters' },
+      { entity: 'Context 1', value: 'Background B', timestamp: '', source: 'Reuters' },
+    ];
+    render(
+      <ArticleDetail
+        story={{
+          id: 91,
+          headline: 'Dual Timeline Story',
+          paragraphs: ['Briefing text.'],
+          topics: ['World'],
+          status: 'developing',
+          sources: [],
+          facts_timeline: facts,
+          related_stories: [],
+        }}
+        timelinePageSize={10}
+        onTimelinePageSizeChange={onTimelinePageSizeChange}
+        onBack={vi.fn()}
+        onToggleLike={vi.fn()}
+        onToggleBookmark={vi.fn()}
+        onSelectStory={vi.fn()}
+      />
+    );
+
+    // Sidebar shows dated count (1); main tab shows full count (2)
+    fireEvent.click(screen.getByRole('tab', { name: 'Timeline (2)' }));
+    expect(screen.getByText('Background B')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Hide context' }));
+    expect(screen.queryByText('Background B')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Show context (+1)' })).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('Timeline items per page'), { target: { value: '20' } });
+    expect(onTimelinePageSizeChange).toHaveBeenCalledWith(20);
+  });
+
+  it('uses unified server pagination in ReaderFeed without Batch UI', () => {
+    const onServerPageChange = vi.fn();
+    const stories = Array.from({ length: 8 }, (_, i) => ({
+      id: i + 1,
+      headline: `Story ${i + 1}`,
+      summary: 'Summary',
+      topics: ['World'],
+      status: 'developing',
+      updated_iso: '2026-12-29T00:00:00Z',
+      sources: [],
+    }));
+    render(
+      <ReaderFeed
+        stories={stories}
+        availableTopics={['World']}
+        selectedTopic="All"
+        setSelectedTopic={vi.fn()}
+        statusFilter="all"
+        setStatusFilter={vi.fn()}
+        feedMode="all"
+        setFeedMode={vi.fn()}
+        searchQuery=""
+        followedTopics={[]}
+        excludedTopics={[]}
+        onSelectStory={vi.fn()}
+        onToggleLike={vi.fn()}
+        onToggleBookmark={vi.fn()}
+        onToggleFollowStory={vi.fn()}
+        pageSize={8}
+        serverPage={1}
+        serverTotalCount={2178}
+        onServerPageChange={onServerPageChange}
+      />
+    );
+
+    expect(screen.queryByText(/Batch /i)).not.toBeInTheDocument();
+    expect(screen.getByText(/Showing 1–8 of 2178 stories/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Next').closest('a'));
+    expect(onServerPageChange).toHaveBeenCalledWith(2);
+  });
+
+  it('parses and preserves page query parameter across refreshes', () => {
+    expect(parseRoute('/', '?page=5')).toEqual({
+      mode: 'reader',
+      storyId: null,
+      opsTab: 'overview',
+      feedMode: 'all',
+      page: 5,
+    });
+    expect(parseRoute('/for-you', '?page=3')).toEqual({
+      mode: 'reader',
+      storyId: null,
+      opsTab: 'overview',
+      feedMode: 'following',
+      page: 3,
+    });
+    expect(parseRoute('/', '?page=-2').page).toBe(1);
+  });
+
+  it('groups related AI & Tech stories into For You thematic sections', () => {
+    const aiStory = {
+      id: 901,
+      headline: 'OpenAI Releases New Reasoning Model',
+      summary: 'Summary',
+      topics: ['Artificial Intelligence'],
+      status: 'developing',
+      updated_iso: '2026-12-29T00:00:00Z',
+      sources: [],
+    };
+    render(
+      <ReaderFeed
+        stories={[aiStory]}
+        availableTopics={['AI & Tech']}
+        selectedTopic="All"
+        setSelectedTopic={vi.fn()}
+        statusFilter="all"
+        setStatusFilter={vi.fn()}
+        feedMode="following"
+        setFeedMode={vi.fn()}
+        searchQuery=""
+        followedTopics={['AI & Tech']}
+        excludedTopics={[]}
+        onSelectStory={vi.fn()}
+        onToggleLike={vi.fn()}
+        onToggleBookmark={vi.fn()}
+        onToggleFollowStory={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('OpenAI Releases New Reasoning Model')).toBeInTheDocument();
+  });
+
+  it('extracts TL;DR for feed blurb and renders TL;DR callout in ArticleDetail Briefing', () => {
+    const mapped = mapArticle({
+      id: 902,
+      cluster_id: 902,
+      headline: 'Rate Decision Announced',
+      content: 'TL;DR: Rates held steady at 5.25%.\n\nPolicymakers voted unanimously on Tuesday.',
+      topics: ['Economy'],
+      sources: [],
+      facts_timeline: [],
+      updated_at: '2026-12-29T00:00:00Z',
+    });
+
+    expect(mapped.tldr).toBe('Rates held steady at 5.25%.');
+    expect(mapped.summary).toBe('Rates held steady at 5.25%.');
+    expect(mapped.paragraphs).toEqual(['Policymakers voted unanimously on Tuesday.']);
+
+    render(
+      <ArticleDetail
+        story={{ ...mapped, timelines: [], entities: [], related: [] }}
+        onBack={vi.fn()}
+        onToggleLike={vi.fn()}
+        onToggleBookmark={vi.fn()}
+        onSelectStory={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('TL;DR')).toBeInTheDocument();
+    expect(screen.getByText('Rates held steady at 5.25%.')).toBeInTheDocument();
+
+    const dirtyMapped = mapArticle({
+      id: 903,
+      cluster_id: 903,
+      headline: '35 medicines fail quality tests',
+      content:
+        'TL;DR: 35 medicines fail quality tests - Edited byVivek Dubey - Published OnDec 29, 2026 | 07:54 IST - Last Updated OnDec 29, 2026 | 07:54 IST State regulators flagged essential drugs.',
+      topics: ['Health'],
+      sources: [],
+      facts_timeline: [],
+      updated_at: '2026-12-29T00:00:00Z',
+    });
+    expect(dirtyMapped.tldr).toBe('State regulators flagged essential drugs.');
   });
 });

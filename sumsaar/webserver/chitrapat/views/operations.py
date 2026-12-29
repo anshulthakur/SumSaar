@@ -2,6 +2,7 @@ from datetime import timedelta
 import json
 import os
 import time
+from urllib.parse import urlparse
 import urllib.request
 
 from celery import current_app as celery_app
@@ -508,6 +509,12 @@ class ClusterCompactView(APIView):
         )
 
 
+def _timeframe_cutoff(tf: str):
+    """Return the UTC cutoff datetime for a 24h/7d/30d/90d analytics timeframe."""
+    days_map = {'24h': 1, '7d': 7, '30d': 30, '90d': 90}
+    return timezone.now() - timedelta(days=days_map.get(tf, 1))
+
+
 class KeywordAnalyticsView(APIView):
     """Return top ClusterEntity mentions over a selectable timeframe."""
 
@@ -515,9 +522,7 @@ class KeywordAnalyticsView(APIView):
 
     def get(self, request):
         tf = request.query_params.get('timeframe', '24h')
-        days_map = {'24h': 1, '7d': 7, '30d': 30, '90d': 90}
-        days = days_map.get(tf, 1)
-        cutoff = timezone.now() - timedelta(days=days)
+        cutoff = _timeframe_cutoff(tf)
 
         rows = (
             ClusterEntity.objects.filter(cluster__last_updated__gte=cutoff)
@@ -526,6 +531,84 @@ class KeywordAnalyticsView(APIView):
             .order_by('-count')[:20]
         )
         return Response({'timeframe': tf, 'results': list(rows)})
+
+
+class FeedbackAnalyticsView(APIView):
+    """Aggregate most-downvoted topics and clusters to guide content gathering."""
+
+    permission_classes = [permissions.IsAdminUser]
+
+    def get(self, request):
+        tf = request.query_params.get('timeframe', '24h')
+        cutoff = _timeframe_cutoff(tf)
+
+        articles = (
+            SynthesizedArticle.objects.select_related('cluster')
+            .annotate(
+                downvotes=Count(
+                    'userinteraction',
+                    filter=Q(
+                        userinteraction__interaction_type='downvote',
+                        userinteraction__timestamp__gte=cutoff,
+                    ),
+                ),
+                likes=Count(
+                    'userinteraction',
+                    filter=Q(
+                        userinteraction__interaction_type='like',
+                        userinteraction__timestamp__gte=cutoff,
+                    ),
+                ),
+            )
+            .filter(downvotes__gt=0)
+            .order_by('-downvotes', 'likes', '-updated_at')
+        )
+
+        topic_stats = {}
+        clusters = []
+        for art in articles:
+            for t in art.topics or []:
+                bucket = topic_stats.setdefault(
+                    t, {'topic': t, 'downvotes': 0, 'likes': 0, 'clusters': 0}
+                )
+                bucket['downvotes'] += art.downvotes
+                bucket['likes'] += art.likes
+                bucket['clusters'] += 1
+
+            if len(clusters) < 20:
+                sources_set = set()
+                for s in art.sources or []:
+                    if isinstance(s, dict):
+                        label = s.get('outlet') or urlparse(s.get('url', '')).netloc or s.get('url', '')
+                    else:
+                        label = urlparse(str(s)).netloc or str(s)
+                    if label:
+                        sources_set.add(label)
+                clusters.append(
+                    {
+                        'cluster_id': art.cluster_id,
+                        'article_id': art.id,
+                        'headline': art.headline,
+                        'status': art.cluster.status,
+                        'topics': art.topics or [],
+                        'downvotes': art.downvotes,
+                        'likes': art.likes,
+                        'sources': sorted(sources_set),
+                    }
+                )
+
+        topics = []
+        for bucket in topic_stats.values():
+            total = bucket['downvotes'] + bucket['likes']
+            topics.append(
+                {
+                    **bucket,
+                    'downvote_ratio': round(bucket['downvotes'] / total, 2) if total else 0.0,
+                }
+            )
+        topics.sort(key=lambda r: (-r['downvotes'], r['likes'], r['topic']))
+
+        return Response({'timeframe': tf, 'topics': topics[:20], 'clusters': clusters})
 
 
 class RuntimeConfigView(APIView):
