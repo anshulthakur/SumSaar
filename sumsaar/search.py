@@ -21,7 +21,7 @@ def hybrid_search(query: str, limit: int = 20, k: int = 60) -> List[Dict]:
     search_query = SearchQuery(cleaned, search_type='websearch')
     bm25_qs = (
         SynthesizedArticle.objects.select_related('cluster')
-        .exclude(cluster__status='merged')
+        .exclude(cluster__status__in=['merged', 'rejected'])
         .filter(search_vector=search_query)
         .annotate(rank=SearchRank(F('search_vector'), search_query))
         .order_by('-rank')[: limit * 2]
@@ -30,7 +30,7 @@ def hybrid_search(query: str, limit: int = 20, k: int = 60) -> List[Dict]:
     query_vec = embed_text(cleaned)
     vec_qs = (
         SynthesizedArticle.objects.select_related('cluster', 'vector')
-        .exclude(cluster__status='merged')
+        .exclude(cluster__status__in=['merged', 'rejected'])
         .filter(vector__embedding_model=EMBEDDING_MODEL)
         .annotate(distance=CosineDistance('vector__embedding', query_vec))
         .order_by('distance')[: limit * 2]

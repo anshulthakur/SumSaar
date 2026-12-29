@@ -1321,6 +1321,90 @@ class ExpandedCoverageTests(TestCase):
         self.assertEqual(by_topic['Kerala']['clusters'], 1)
         self.assertGreater(by_topic['Lottery']['score'], by_topic['Kerala']['score'])
 
+    def test_proactive_noise_gate_drops_lottery_and_respects_runtime_config(self):
+        from sumsaar.ingestion.noise_filter import is_noise_article
+        from sumsaar.pipeline import process_incoming_article
+        from sumsaar.runtime_config import invalidate_runtime_config_cache
+
+        invalidate_runtime_config_cache()
+        noisy_raw = RawArticle.objects.create(
+            url='https://reputed-paper.example.com/kerala-lottery-results-today',
+            source_type='rss',
+            source_data={
+                'title': 'Kerala Lottery Results Today: Check Winning Numbers',
+                'content': 'Here are the official Kerala lottery results for the weekly draw.',
+            },
+        )
+        process_incoming_article(noisy_raw.id)
+        self.assertFalse(
+            SynthesizedArticle.objects.filter(sources__contains=[noisy_raw.url]).exists()
+        )
+        ev = PipelineEvent.objects.filter(
+            stage='dedup',
+            outcome='dropped',
+            error_code='noise_filtered',
+            detail__icontains=f'RawArticle #{noisy_raw.id}',
+        ).first()
+        self.assertIsNotNone(ev)
+        self.assertIn('Kerala Lottery Results Today', ev.detail)
+
+        # Staff can rescue/reprocess a dropped RawArticle bypassing the noise gate
+        from unittest.mock import patch
+
+        self.client.force_authenticate(user=self.staff)
+        res_ov = self.client.get('/api/pipeline/')
+        self.assertEqual(res_ov.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_ov.data['noise_filtered_24h'], 1)
+        with patch('chitrapat.tasks.process_item_task.delay') as mock_delay:
+            res_reprocess = self.client.post(f'/api/raw-articles/{noisy_raw.id}/reprocess/')
+        self.assertEqual(res_reprocess.status_code, status.HTTP_200_OK)
+        self.assertTrue(res_reprocess.data['bypass_noise_gate'])
+        mock_delay.assert_called_once_with(noisy_raw.id, bypass_noise_gate=True)
+
+        RuntimeConfig.objects.update_or_create(key='ENABLE_NOISE_GATE', defaults={'value': False})
+        invalidate_runtime_config_cache()
+        flagged, _ = is_noise_article('Kerala Lottery Results Today', 'Weekly draw numbers')
+        self.assertFalse(flagged)
+
+        RuntimeConfig.objects.update_or_create(key='ENABLE_NOISE_GATE', defaults={'value': True})
+        RuntimeConfig.objects.update_or_create(
+            key='NOISE_FILTER_PATTERNS', defaults={'value': ['celebrity gossip']}
+        )
+        invalidate_runtime_config_cache()
+        flagged_custom, pat = is_noise_article('Top Celebrity Gossip Today', 'Rumor roundup')
+        self.assertTrue(flagged_custom)
+        self.assertEqual(pat, 'celebrity gossip')
+        invalidate_runtime_config_cache()
+
+    def test_retrospective_prune_rejected_hides_from_feed_search_map_and_analytics(self):
+        self.client.force_authenticate(user=self.reader)
+        self.client.post(
+            f'/api/articles/{self.article.id}/interact/', {'interaction_type': 'downvote'}, format='json'
+        )
+        self.article.countries = ['IN']
+        self.article.save(update_fields=['countries'])
+
+        self.client.force_authenticate(user=self.staff)
+        res = self.client.post(f'/api/clusters/{self.cluster.id}/rejected/')
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertEqual(res.data['status'], 'rejected')
+        self.cluster.refresh_from_db()
+        self.assertEqual(self.cluster.status, 'rejected')
+        self.assertFalse(ArticleVector.objects.filter(article=self.article).exists())
+
+        res_list = self.client.get('/api/articles/')
+        self.assertEqual(res_list.status_code, status.HTTP_200_OK)
+        self.assertNotIn(self.article.id, [a['id'] for a in res_list.data['results']])
+
+        res_fb = self.client.get('/api/analytics/feedback/?timeframe=7d')
+        self.assertEqual(res_fb.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_fb.data['clusters'], [])
+
+        res_map = self.client.get('/api/map/countries/')
+        self.assertEqual(res_map.status_code, status.HTTP_200_OK)
+        in_row = next((r for r in res_map.data['results'] if r['code'] == 'IN'), None)
+        self.assertIsNone(in_row)
+
     def test_compliance_narada_bot_robots_and_noai(self):
         from sumsaar.ingestion.compliance import (
             get_bot_user_agent,

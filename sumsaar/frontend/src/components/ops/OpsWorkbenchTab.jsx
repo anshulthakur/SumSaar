@@ -206,6 +206,7 @@ export default function OpsWorkbenchTab({
                   <option value="developing">Developing</option>
                   <option value="settled">Settled</option>
                   <option value="archived">Archived</option>
+                  <option value="rejected">Rejected / Noise</option>
                 </Form.Select>
               </div>
               <div className="d-flex flex-column gap-2">
@@ -324,6 +325,24 @@ export default function OpsWorkbenchTab({
                       }
                     >
                       Settle
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline-danger"
+                      onClick={() =>
+                        setConfirmAction({
+                          title: 'Prune Cluster as Noise',
+                          message: `Mark Cluster #${selectedStory.cluster_id} ("${selectedStory.headline}") as rejected/noise and hide it from public feeds?`,
+                          variant: 'danger',
+                          confirmLabel: 'Prune Noise',
+                          onConfirm: () => {
+                            onUpdateClusterStatus(selectedStory.cluster_id, 'rejected');
+                            notify(`Pruned Cluster #${selectedStory.cluster_id} as rejected/noise`);
+                          },
+                        })
+                      }
+                    >
+                      Prune Noise
                     </Button>
                   </div>
                 </div>

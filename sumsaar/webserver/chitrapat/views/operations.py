@@ -125,6 +125,12 @@ class PipelineOverviewView(APIView):
             .values('stage', 'outcome')
             .annotate(total=Count('id'))
         )
+        noise_filtered_24h = PipelineEvent.objects.filter(
+            created_at__gte=since_24h,
+            stage='dedup',
+            outcome='dropped',
+            error_code='noise_filtered',
+        ).count()
         latency_rows = (
             PipelineEvent.objects.filter(created_at__gte=since_24h, duration_ms__isnull=False)
             .values('stage')
@@ -200,6 +206,7 @@ class PipelineOverviewView(APIView):
                 'recent_events': PipelineEvent.objects.count(),
                 'stage_breakdown_24h': list(stage_rows),
                 'stage_latencies_24h': stage_latencies_24h,
+                'noise_filtered_24h': noise_filtered_24h,
                 'queues': queues,
                 'hardware_and_models': {
                     'embedder': f'{EMBEDDING_MODEL} (ONNX)',
@@ -378,10 +385,10 @@ class ClusterActionView(APIView):
 
     def post(self, request, pk, action):
         cluster = get_object_or_404(StoryCluster, pk=pk)
-        if action in ('settled', 'archived', 'developing', 'merged'):
+        if action in ('settled', 'archived', 'developing', 'merged', 'rejected'):
             cluster.status = action
             cluster.save(update_fields=['status', 'last_updated'])
-            if action == 'merged':
+            if action in ('merged', 'rejected'):
                 ArticleVector.objects.filter(article__cluster=cluster).delete()
             return Response({'id': cluster.id, 'status': cluster.status})
         if action == 'resynthesize':
@@ -568,6 +575,7 @@ class FeedbackAnalyticsView(APIView):
 
         articles = list(
             SynthesizedArticle.objects.select_related('cluster')
+            .exclude(cluster__status__in=['merged', 'rejected'])
             .filter(Q(updated_at__gte=cutoff) | Q(id__in=raw_by_article.keys()))
             .order_by('-updated_at')
         )
@@ -725,3 +733,16 @@ class RuntimeConfigView(APIView):
                 task.crontab = cron
             task.save()
         return Response({'status': 'ok'})
+
+
+class RawArticleReprocessView(APIView):
+    """Re-queue a RawArticle for processing, bypassing the proactive noise gate."""
+
+    permission_classes = [permissions.IsAdminUser]
+
+    def post(self, request, pk):
+        raw_article = get_object_or_404(RawArticle, pk=pk)
+        from chitrapat.tasks import process_item_task
+
+        process_item_task.delay(raw_article.id, bypass_noise_gate=True)
+        return Response({'queued': True, 'raw_article_id': raw_article.id, 'bypass_noise_gate': True})

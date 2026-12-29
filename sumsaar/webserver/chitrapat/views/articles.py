@@ -85,7 +85,7 @@ class SynthesizedArticleListView(generics.ListAPIView):
         qs = (
             SynthesizedArticle.objects.select_related('cluster')
             .prefetch_related('cluster__entities')
-            .exclude(cluster__status='merged')
+            .exclude(cluster__status__in=['merged', 'rejected'])
             .annotate(
                 sources_count=Func(
                     F('sources'),
@@ -239,7 +239,7 @@ class TopicListView(APIView):
     def get(self, request):
         counts = Counter()
         for topics in (
-            SynthesizedArticle.objects.exclude(cluster__status='merged')
+            SynthesizedArticle.objects.exclude(cluster__status__in=['merged', 'rejected'])
             .order_by('-updated_at')
             .values_list('topics', flat=True)[:500]
         ):
@@ -266,7 +266,7 @@ class CountryMapStatsView(APIView):
         fallback_cluster_ids: set[int] = set()
 
         for cluster_id, countries in (
-            SynthesizedArticle.objects.exclude(cluster__status='merged')
+            SynthesizedArticle.objects.exclude(cluster__status__in=['merged', 'rejected'])
             .values_list('cluster_id', 'countries')
         ):
             if countries:

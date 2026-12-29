@@ -59,6 +59,9 @@ export default function OpsConsole({
     searchWindowHours: 48,
     retentionDays: 7,
     topTopicsCount: 12,
+    enableNoiseGate: true,
+    noiseFilterPatterns:
+      'lottery result, lottery results, bumper lottery, daily horoscope, weekly horoscope, monthly horoscope, astrology prediction, panchangam, daily crossword, sudoku puzzle, sponsored post, partner content, affiliate link',
     openaiBaseUrl: 'http://192.168.111.150:11434/v1',
     summaryLlm: 'qwen3.5:4b',
     reasoningLevel: 'off',
@@ -112,6 +115,13 @@ export default function OpsConsole({
           similarityThreshold: Number(cfgMap.SIMILARITY_THRESHOLD ?? k.similarityThreshold),
           searchWindowHours: Number(cfgMap.BREAKING_WINDOW_HOURS ?? k.searchWindowHours),
           topTopicsCount: Number(cfgMap.TOP_N_TOPICS ?? k.topTopicsCount),
+          enableNoiseGate:
+            cfgMap.ENABLE_NOISE_GATE === undefined
+              ? k.enableNoiseGate
+              : Boolean(cfgMap.ENABLE_NOISE_GATE),
+          noiseFilterPatterns: Array.isArray(cfgMap.NOISE_FILTER_PATTERNS)
+            ? cfgMap.NOISE_FILTER_PATTERNS.join(', ')
+            : cfgMap.NOISE_FILTER_PATTERNS || k.noiseFilterPatterns,
           openaiBaseUrl: cfgMap.OPENAI_BASE_URL || k.openaiBaseUrl,
           summaryLlm: cfgMap.SUMMARY_LLM || k.summaryLlm,
           reasoningLevel: cfgMap.LLM_REASONING_LEVEL || k.reasoningLevel,
@@ -334,6 +344,16 @@ export default function OpsConsole({
                 source_type: 'rss',
               })
             }
+            onRescueRawArticle={(rawId) => {
+              if (!apiConnected) {
+                notify(`Queued RawArticle #${rawId} (bypassing noise gate)`);
+                return;
+              }
+              api
+                .reprocessRawArticle(rawId)
+                .then(() => notify(`Queued RawArticle #${rawId} (bypassing noise gate)`))
+                .catch(() => notify(`Failed to reprocess RawArticle #${rawId}`));
+            }}
           />
         </Tab>
 
@@ -343,6 +363,26 @@ export default function OpsConsole({
             liveFeedback={liveFeedback}
             analyticsTimeframe={analyticsTimeframe}
             setAnalyticsTimeframe={setAnalyticsTimeframe}
+            setConfirmAction={setConfirmAction}
+            onPruneCluster={(clusterId) => {
+              onUpdateClusterStatus(clusterId, 'rejected');
+              setLiveFeedback((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      clusters: (prev.clusters || []).filter((c) => c.cluster_id !== clusterId),
+                    }
+                  : prev
+              );
+              if (apiConnected) {
+                api
+                  .getFeedbackAnalytics(analyticsTimeframe)
+                  .then((fb) => setLiveFeedback(fb))
+                  .catch(() => {});
+                onRefreshStories?.();
+              }
+              notify(`Pruned Cluster #${clusterId} as rejected/noise`);
+            }}
           />
         </Tab>
 

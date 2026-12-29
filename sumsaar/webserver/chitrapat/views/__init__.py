@@ -26,6 +26,7 @@ from .operations import (
     KeywordAnalyticsView,
     PipelineEventListView,
     PipelineOverviewView,
+    RawArticleReprocessView,
     RuntimeConfigView,
 )
 from .search import HybridSearchView
@@ -63,6 +64,7 @@ __all__ = [
     'KeywordAnalyticsView',
     'PipelineEventListView',
     'PipelineOverviewView',
+    'RawArticleReprocessView',
     'RawArticleDetailView',
     'RawArticleListView',
     'RuntimeConfigView',

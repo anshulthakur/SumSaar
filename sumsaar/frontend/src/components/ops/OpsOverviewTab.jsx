@@ -22,6 +22,7 @@ export default function OpsOverviewTab({ liveOverview, beatConfigs = [], knobs =
   const stageRows = [
     'fetch',
     'extract',
+    'dedup',
     'cluster',
     'extract_facts',
     'reconcile',
@@ -58,7 +59,7 @@ export default function OpsOverviewTab({ liveOverview, beatConfigs = [], knobs =
   return (
     <>
       <Row className="g-3 mb-3">
-        <Col xs={6} md={3}>
+        <Col xs={6} md>
           <Card className="sumsaar-surface rounded-3 h-100">
             <Card.Body>
               <div className="small sumsaar-muted">Raw Staged</div>
@@ -68,7 +69,7 @@ export default function OpsOverviewTab({ liveOverview, beatConfigs = [], knobs =
             </Card.Body>
           </Card>
         </Col>
-        <Col xs={6} md={3}>
+        <Col xs={6} md>
           <Card className="sumsaar-surface rounded-3 h-100">
             <Card.Body>
               <div className="small sumsaar-muted">Developing Clusters</div>
@@ -78,7 +79,7 @@ export default function OpsOverviewTab({ liveOverview, beatConfigs = [], knobs =
             </Card.Body>
           </Card>
         </Col>
-        <Col xs={6} md={3}>
+        <Col xs={6} md>
           <Card className="sumsaar-surface rounded-3 h-100">
             <Card.Body>
               <div className="small sumsaar-muted">Settled Clusters</div>
@@ -88,12 +89,25 @@ export default function OpsOverviewTab({ liveOverview, beatConfigs = [], knobs =
             </Card.Body>
           </Card>
         </Col>
-        <Col xs={6} md={3}>
+        <Col xs={6} md>
           <Card className="sumsaar-surface rounded-3 h-100">
             <Card.Body>
               <div className="small sumsaar-muted">Synthesized Articles</div>
               <div className="h4 fw-bold mt-1 mb-0">
                 {liveOverview?.synthesized_articles ?? 0}
+              </div>
+            </Card.Body>
+          </Card>
+        </Col>
+        <Col xs={12} md>
+          <Card className="sumsaar-surface rounded-3 h-100">
+            <Card.Body>
+              <div className="small sumsaar-muted">Noise Gate (24h)</div>
+              <div className="h4 fw-bold mt-1 mb-0">
+                {liveOverview?.noise_filtered_24h ?? 0}
+              </div>
+              <div className="small sumsaar-muted mt-1">
+                Pruned: {liveOverview?.clusters_by_status?.rejected ?? 0}
               </div>
             </Card.Body>
           </Card>

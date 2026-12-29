@@ -1501,4 +1501,62 @@ describe('Section J Expanded Frontend Coverage', () => {
     expect(screen.getByText(/Showing 1–2 of 2 stories/i)).toBeInTheDocument();
     expect(screen.queryByText(/2301/)).not.toBeInTheDocument();
   });
+
+  it('supports Prune action in OpsAnalyticsTab and Rejected option in OpsWorkbenchTab', () => {
+    const setConfirmAction = vi.fn();
+    const onPruneCluster = vi.fn();
+    render(
+      <OpsAnalyticsTab
+        liveKeywords={[]}
+        liveFeedback={{
+          timeframe: '24h',
+          topics: [{ topic: 'Lottery', downvotes: 3, likes: 0, clusters: 1, total_clusters: 2, score: 0.43, downvote_ratio: 1 }],
+          clusters: [{ cluster_id: 501, headline: 'Kerala Lottery Results', status: 'developing', topics: ['Lottery'], downvotes: 3, likes: 0, sources: ['wire.example'] }],
+        }}
+        analyticsTimeframe="24h"
+        setAnalyticsTimeframe={vi.fn()}
+        setConfirmAction={setConfirmAction}
+        onPruneCluster={onPruneCluster}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Prune' }));
+    expect(setConfirmAction).toHaveBeenCalledTimes(1);
+    const modalArg = setConfirmAction.mock.calls[0][0];
+    modalArg.onConfirm();
+    expect(onPruneCluster).toHaveBeenCalledWith(501);
+  });
+
+  it('supports Noise Gate Drops audit filter and Rescue action in OpsJobsTab', () => {
+    const setEventsQuery = vi.fn();
+    const onRescueRawArticle = vi.fn();
+    render(
+      <OpsJobsTab
+        liveEvents={[
+          {
+            id: 77,
+            feed_id: 3,
+            stage: 'dedup',
+            outcome: 'dropped',
+            duration_ms: 4,
+            error_code: 'noise_filtered',
+            created_at: '2026-12-29T11:00:00Z',
+            detail: 'Dropped RawArticle #412 ("Policy on Lottery Tax") by proactive noise gate (\'lottery result\').',
+          },
+        ]}
+        eventsTotal={1}
+        eventsQuery={{ q: '', stage: 'all', sort: 'newest', dateFrom: '', dateTo: '', page: 1 }}
+        setEventsQuery={setEventsQuery}
+        onOpenCluster={vi.fn()}
+        onInspectRawArticle={vi.fn()}
+        onRescueRawArticle={onRescueRawArticle}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Noise Gate Drops' }));
+    expect(setEventsQuery).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Rescue' }));
+    expect(onRescueRawArticle).toHaveBeenCalledWith(412);
+  });
 });

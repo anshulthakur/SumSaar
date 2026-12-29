@@ -31,11 +31,11 @@ def fetch_articles_task(source_id=None):
     retry_backoff=True,
     max_retries=3,
 )
-def process_item_task(raw_article_id):
+def process_item_task(raw_article_id, bypass_noise_gate=False):
     """Celery task to process a single raw article (Embed -> L3 Verify -> LLM)."""
     from sumsaar.pipeline import process_incoming_article
 
-    process_incoming_article(raw_article_id)
+    process_incoming_article(raw_article_id, bypass_noise_gate=bypass_noise_gate)
 
 
 @shared_task(

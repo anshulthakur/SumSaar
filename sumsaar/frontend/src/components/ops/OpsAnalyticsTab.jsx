@@ -7,6 +7,8 @@ export default function OpsAnalyticsTab({
   liveFeedback,
   analyticsTimeframe,
   setAnalyticsTimeframe,
+  setConfirmAction,
+  onPruneCluster,
 }) {
   const rows = (liveKeywords || []).map((row) => ({
     keyword: `${row.entity_type}: ${row.entity}`,
@@ -109,12 +111,13 @@ export default function OpsAnalyticsTab({
                     <th>Sources</th>
                     <th>Downvotes</th>
                     <th>Likes</th>
+                    {onPruneCluster && <th className="text-end">Action</th>}
                   </tr>
                 </thead>
                 <tbody>
                   {downvotedClusters.length === 0 ? (
                     <tr>
-                      <td colSpan={5} className="text-center sumsaar-muted py-3">
+                      <td colSpan={onPruneCluster ? 6 : 5} className="text-center sumsaar-muted py-3">
                         No downvoted clusters in this window.
                       </td>
                     </tr>
@@ -146,6 +149,29 @@ export default function OpsAnalyticsTab({
                           <Badge bg="danger">{c.downvotes}</Badge>
                         </td>
                         <td>{c.likes}</td>
+                        {onPruneCluster && (
+                          <td className="text-end text-nowrap">
+                            <Button
+                              size="sm"
+                              variant="outline-danger"
+                              onClick={() => {
+                                if (setConfirmAction) {
+                                  setConfirmAction({
+                                    title: 'Prune Cluster as Noise',
+                                    message: `Mark Cluster #${c.cluster_id} ("${c.headline}") as rejected/noise and hide it from public feeds?`,
+                                    variant: 'danger',
+                                    confirmLabel: 'Prune Noise',
+                                    onConfirm: () => onPruneCluster(c.cluster_id),
+                                  });
+                                } else {
+                                  onPruneCluster(c.cluster_id);
+                                }
+                              }}
+                            >
+                              Prune
+                            </Button>
+                          </td>
+                        )}
                       </tr>
                     ))
                   )}

@@ -28,6 +28,7 @@ from chitrapat.models import (
     StoryCluster,
     SynthesizedArticle,
 )
+from sumsaar.ingestion.noise_filter import is_noise_article
 from sumsaar.llm import (
     FactExtractor,
     FactExtractorOutput,
@@ -347,7 +348,7 @@ def _find_matching_article(title: str, content: str, embedding: list[float]):
 
     candidates = list(
         ArticleVector.objects.select_related('article', 'article__cluster')
-        .exclude(article__cluster__status='merged')
+        .exclude(article__cluster__status__in=['merged', 'rejected'])
         .filter(embedding_model=EMBEDDING_MODEL)
         .filter(
             Q(
@@ -415,7 +416,7 @@ def _log_event(
     )
 
 
-def process_incoming_article(raw_article_id: int) -> None:
+def process_incoming_article(raw_article_id: int, bypass_noise_gate: bool = False) -> None:
     """Main pipeline entry point: CPU Embed -> Tiered Search + L3 Gate -> LLM Synthesis."""
     start = time.monotonic()
     try:
@@ -436,6 +437,20 @@ def process_incoming_article(raw_article_id: int) -> None:
             detail=f'RawArticle #{raw_article_id} had empty content.',
         )
         return
+
+    if not bypass_noise_gate:
+        is_noise, matched_pattern = is_noise_article(title, content)
+        if is_noise:
+            snippet = (title or '').replace('\n', ' ').strip()[:80]
+            _log_event(
+                raw_article,
+                stage='dedup',
+                outcome='dropped',
+                duration_ms=int((time.monotonic() - start) * 1000),
+                error_code='noise_filtered',
+                detail=f'Dropped RawArticle #{raw_article_id} ("{snippet}") by proactive noise gate ({matched_pattern!r}).',
+            )
+            return
 
     text_for_embedding = f'{title}\n{content}'
     embedding = embed_text(text_for_embedding)

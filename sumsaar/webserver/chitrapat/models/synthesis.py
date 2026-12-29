@@ -12,6 +12,7 @@ class StoryCluster(models.Model):
         ('settled', 'Settled'),
         ('archived', 'Archived'),
         ('merged', 'Merged'),
+        ('rejected', 'Rejected / Noise'),
     ]
     HORIZON_CHOICES = [
         ('breaking', 'Breaking (48-72h)'),

@@ -1,4 +1,4 @@
-import { Badge, Card, Form, Table } from 'react-bootstrap';
+import { Badge, Button, Card, Col, Form, Table } from 'react-bootstrap';
 import { formatDuration, formatFullTimestamp, formatRelativeTime } from '../../utils/formatters';
 import { ListFilterBar, ListPaginationBar } from '../ListToolbar';
 
@@ -16,6 +16,7 @@ function formatEventAction(ev) {
   if (stage === 'extract_facts') return 'LLM · Extract Facts';
   if (stage === 'reconcile') return 'LLM · Reconcile';
   if (stage === 'tldr') return 'LLM · TL;DR';
+  if (stage === 'dedup') return 'Dedup / Noise Gate';
   return stage ? stage.charAt(0).toUpperCase() + stage.slice(1) : '—';
 }
 
@@ -80,6 +81,7 @@ export default function OpsJobsTab({
   setEventsQuery,
   onOpenCluster,
   onInspectRawArticle,
+  onRescueRawArticle,
 }) {
   const rows = (liveEvents || []).map((ev) => ({
     id: ev.id,
@@ -89,8 +91,11 @@ export default function OpsJobsTab({
     duration: formatDuration(ev.duration_ms),
     created_at: formatRelativeTime(ev.created_at, '—'),
     created_iso: formatFullTimestamp(ev.created_at),
+    error_code: ev.error_code || '',
     detail: ev.detail || ev.error_code || '—',
   }));
+
+  const noiseAuditActive = eventsQuery.q === 'noise_filtered';
 
   return (
     <Card className="sumsaar-surface rounded-3">
@@ -106,24 +111,42 @@ export default function OpsJobsTab({
           dateTo={eventsQuery.dateTo}
           onDateToChange={(dateTo) => setEventsQuery((p) => ({ ...p, dateTo, page: 1 }))}
           extraFilters={
-            <Form.Select
-              size="sm"
-              className="sumsaar-input"
-              style={{ width: 'auto' }}
-              value={eventsQuery.stage || 'all'}
-              onChange={(e) => setEventsQuery((p) => ({ ...p, stage: e.target.value, page: 1 }))}
-              aria-label="Filter by stage"
-            >
-              <option value="all">All Stages</option>
-              <option value="llm">LLM (Synthesis)</option>
-              <option value="extract_facts">Extract Facts</option>
-              <option value="reconcile">Reconcile Timeline</option>
-              <option value="tldr">TL;DR</option>
-              <option value="fetch">Fetch</option>
-              <option value="extract">Extract</option>
-              <option value="cluster">Cluster</option>
-              <option value="archive">Archive</option>
-            </Form.Select>
+            <Col xs="auto" className="d-flex align-items-center gap-2">
+              <Form.Select
+                size="sm"
+                className="sumsaar-input"
+                style={{ width: 'auto' }}
+                value={eventsQuery.stage || 'all'}
+                onChange={(e) => setEventsQuery((p) => ({ ...p, stage: e.target.value, page: 1 }))}
+                aria-label="Filter by stage"
+              >
+                <option value="all">All Stages</option>
+                <option value="dedup">Dedup / Noise Gate</option>
+                <option value="llm">LLM (Synthesis)</option>
+                <option value="extract_facts">Extract Facts</option>
+                <option value="reconcile">Reconcile Timeline</option>
+                <option value="tldr">TL;DR</option>
+                <option value="fetch">Fetch</option>
+                <option value="extract">Extract</option>
+                <option value="cluster">Cluster</option>
+                <option value="archive">Archive</option>
+              </Form.Select>
+              <Button
+                size="sm"
+                variant={noiseAuditActive ? 'warning' : 'outline-secondary'}
+                onClick={() =>
+                  setEventsQuery((p) => ({
+                    ...p,
+                    stage: noiseAuditActive ? 'all' : 'dedup',
+                    q: noiseAuditActive ? '' : 'noise_filtered',
+                    page: 1,
+                  }))
+                }
+                title="Audit articles dropped by the proactive noise gate"
+              >
+                Noise Gate Drops
+              </Button>
+            </Col>
           }
         />
         <Table responsive hover className="align-middle mb-0">
@@ -166,6 +189,23 @@ export default function OpsJobsTab({
                 <td className="small text-nowrap">{job.duration}</td>
                 <td className="small">
                   {renderDetailWithLinks(job.detail, { onOpenCluster, onInspectRawArticle })}
+                  {onRescueRawArticle &&
+                    job.error_code === 'noise_filtered' &&
+                    (() => {
+                      const m = String(job.detail || '').match(/RawArticle #(\d+)/);
+                      return m ? (
+                        <Button
+                          size="sm"
+                          variant="outline-primary"
+                          className="ms-2 py-0 px-2"
+                          style={{ fontSize: '0.72rem' }}
+                          onClick={() => onRescueRawArticle(Number(m[1]))}
+                          title="False positive? Reprocess bypassing the noise gate"
+                        >
+                          Rescue
+                        </Button>
+                      ) : null;
+                    })()}
                 </td>
               </tr>
             ))}

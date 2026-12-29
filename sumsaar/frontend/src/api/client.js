@@ -54,6 +54,7 @@ export const api = {
   searchArticles: (q) => request(`/search/?q=${encodeURIComponent(q)}`),
   getRawArticles: (params) => request(`/raw-articles/${toQuery(params)}`),
   getRawArticle: (id) => request(`/raw-articles/${id}/`),
+  reprocessRawArticle: (id) => request(`/raw-articles/${id}/reprocess/`, { method: 'POST' }),
   getPipelineOverview: () => request('/pipeline/'),
   getSources: (params) => request(`/sources/${toQuery(params)}`),
   discoverSource: (url) =>

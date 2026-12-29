@@ -17,6 +17,7 @@ urlpatterns = [
     path('api/preferences/', views.UserPreferencesView.as_view(), name='user_preferences'),
     path('api/raw-articles/', views.RawArticleListView.as_view(), name='raw_article_list'),
     path('api/raw-articles/<int:pk>/', views.RawArticleDetailView.as_view(), name='raw_article_detail'),
+    path('api/raw-articles/<int:pk>/reprocess/', views.RawArticleReprocessView.as_view(), name='raw_article_reprocess'),
     path('api/fetch-articles/', views.FetchArticlesView.as_view(), name='fetch_articles'),
     path('api/pipeline/', views.PipelineOverviewView.as_view(), name='pipeline_overview'),
     path('api/sources/', views.DataSourceListCreateView.as_view(), name='source_list'),

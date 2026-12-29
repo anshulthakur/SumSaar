@@ -202,6 +202,36 @@ export default function OpsConfigTab({
                 </Row>
 
                 <div className="border-top pt-3" style={{ borderColor: 'var(--panel-border)' }}>
+                  <div className="d-flex justify-content-between align-items-center mb-2">
+                    <span className="small fw-semibold">Proactive Noise Input Gate</span>
+                    <Form.Check
+                      type="switch"
+                      id="enable-noise-gate"
+                      label={knobs.enableNoiseGate !== false ? 'Enabled' : 'Disabled'}
+                      checked={knobs.enableNoiseGate !== false}
+                      onChange={(e) =>
+                        setKnobs((k) => ({ ...k, enableNoiseGate: e.target.checked }))
+                      }
+                    />
+                  </div>
+                  <Form.Group>
+                    <Form.Label className="small sumsaar-muted mb-1">
+                      Noise Filter Patterns (comma-separated, dropped before LLM)
+                    </Form.Label>
+                    <Form.Control
+                      as="textarea"
+                      rows={2}
+                      size="sm"
+                      className="sumsaar-input font-monospace"
+                      value={knobs.noiseFilterPatterns || ''}
+                      onChange={(e) =>
+                        setKnobs((k) => ({ ...k, noiseFilterPatterns: e.target.value }))
+                      }
+                    />
+                  </Form.Group>
+                </div>
+
+                <div className="border-top pt-3" style={{ borderColor: 'var(--panel-border)' }}>
                   <div className="small fw-semibold mb-2">Per-Role LLM Endpoint Overrides</div>
                   <div className="d-flex flex-column gap-2">
                     {roleEndpoints.map((r) => (
@@ -345,6 +375,14 @@ export default function OpsConfigTab({
                               { key: 'SIMILARITY_THRESHOLD', value: knobs.similarityThreshold },
                               { key: 'BREAKING_WINDOW_HOURS', value: knobs.searchWindowHours },
                               { key: 'TOP_N_TOPICS', value: knobs.topTopicsCount ?? 12 },
+                              { key: 'ENABLE_NOISE_GATE', value: knobs.enableNoiseGate !== false },
+                              {
+                                key: 'NOISE_FILTER_PATTERNS',
+                                value: String(knobs.noiseFilterPatterns || '')
+                                  .split(',')
+                                  .map((s) => s.trim())
+                                  .filter(Boolean),
+                              },
                               { key: 'OPENAI_BASE_URL', value: knobs.openaiBaseUrl },
                               { key: 'SUMMARY_LLM', value: knobs.summaryLlm },
                               { key: 'LLM_REASONING_LEVEL', value: knobs.reasoningLevel },
