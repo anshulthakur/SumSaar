@@ -20,6 +20,13 @@ export default function StoryGrid({
   onPageSizeChange,
   pageSizeOptions,
 }) {
+  const handlePageChange = (nextPage) => {
+    onPageChange?.(nextPage);
+    if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
+
   if (!stories || stories.length === 0) {
     return (
       <Card className="sumsaar-surface text-center p-5">
@@ -54,7 +61,7 @@ export default function StoryGrid({
           page={page}
           totalCount={totalCount}
           pageSize={pageSize}
-          onPageChange={onPageChange}
+          onPageChange={handlePageChange}
           onPageSizeChange={onPageSizeChange}
           pageSizeOptions={pageSizeOptions}
         />

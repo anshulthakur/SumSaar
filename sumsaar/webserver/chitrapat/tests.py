@@ -1281,6 +1281,46 @@ class ExpandedCoverageTests(TestCase):
         self.assertEqual(res.data['topics'][0]['downvotes'], 1)
         self.assertEqual(res.data['topics'][0]['downvote_ratio'], 1.0)
 
+    def test_feedback_analytics_corpus_normalization_prevents_broad_topic_penalty(self):
+        # 1 downvoted article tagged ['Kerala', 'Lottery'] vs 5 normal/liked ['Kerala'] articles
+        lottery_cluster = StoryCluster.objects.create(title='Kerala Lottery Draw', status='developing')
+        lottery_art = SynthesizedArticle.objects.create(
+            cluster=lottery_cluster,
+            headline='Kerala Lottery Results',
+            content='Daily draw.',
+            topics=['Kerala', 'Lottery'],
+            sources=[],
+        )
+        self.client.force_authenticate(user=self.reader)
+        self.client.post(
+            f'/api/articles/{lottery_art.id}/interact/', {'interaction_type': 'downvote'}, format='json'
+        )
+        for idx in range(5):
+            c = StoryCluster.objects.create(title=f'Kerala Infra {idx}', status='developing')
+            art = SynthesizedArticle.objects.create(
+                cluster=c,
+                headline=f'Kerala Infrastructure Update {idx}',
+                content='New bridge.',
+                topics=['Kerala'],
+                sources=[],
+            )
+            if idx < 2:
+                self.client.post(
+                    f'/api/articles/{art.id}/interact/', {'interaction_type': 'like'}, format='json'
+                )
+
+        self.client.force_authenticate(user=self.staff)
+        res = self.client.get('/api/analytics/feedback/?timeframe=7d')
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        topic_names = [t['topic'] for t in res.data['topics']]
+        self.assertIn('Lottery', topic_names)
+        self.assertIn('Kerala', topic_names)
+        self.assertLess(topic_names.index('Lottery'), topic_names.index('Kerala'))
+        by_topic = {t['topic']: t for t in res.data['topics']}
+        self.assertEqual(by_topic['Kerala']['total_clusters'], 6)
+        self.assertEqual(by_topic['Kerala']['clusters'], 1)
+        self.assertGreater(by_topic['Lottery']['score'], by_topic['Kerala']['score'])
+
     def test_compliance_narada_bot_robots_and_noai(self):
         from sumsaar.ingestion.compliance import (
             get_bot_user_agent,

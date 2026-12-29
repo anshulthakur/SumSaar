@@ -125,3 +125,14 @@ This file tracks the stepwise implementation plan to stabilize SumSaar and make 
 
 ### M. Interactive World Map Explorer
 - [x] **Backend & Frontend World Map:** Added `chitrapat/geo.py`, `GET /api/map/countries/`, `?countries=&countries_mode=any|all` filtering in `SynthesizedArticleListView`, `WorldMapExplorer.jsx` (`d3-geo` + `topojson-client` + `world-atlas`, `Ctrl+Click` & touch `Multi-select` mode, zoom/pan, quick picker, `Any`/`All` toggle, inline story feed), and moved **Operations Console** into the admin Profile dropdown in `NavbarBar.jsx`.
+
+### N. Pipeline & UX Refinements (Timeline, TL;DR, Geo & Pagination)
+- [x] **Chunked Timeline Reconciliation & Dual Timeline Views:** Split long timelines (`>40` dated facts) across chronological chunks in `TimelineReconciler`, anchored relative dates to `Published Date`, rendered Markdown headings in `ArticleDetail.jsx`, and split **Timeline** tab (with context toggle) from paginated dated sidebar.
+- [x] **Dedicated `TldrGenerator`, `CountryExtractor` & Per-Role LLM Overrides:** Added Step 4 `TldrGenerator` (plus wire byline/timestamp stripping in `mapArticle`, hidden `TL;DR` card badge), `CountryExtractor` for primary ISO-3166 `countries` tagging, per-role LLM endpoint/model/reasoning overrides in `OpsConfigTab.jsx`, `?page=` URL sync, smooth scroll-to-top on pagination, and thematic topic expansion.
+
+### O. 4-Wave Frontend & Backend Refactor
+- [x] **Wave 1 & 2 (Frontend Performance & Consolidation):** Added route-level `React.lazy` + `<Suspense>`, Vite `manualChunks`, `React.memo(StoryCard)` & `React.memo(WorldMapSvg)`, 250ms debounced search, `OpsConsole` tab unmount + `document.hidden` polling pause, centralized `constants/preferences.js`, and shared `<StoryGrid />` across `ReaderFeed` and `WorldMapExplorer`.
+- [x] **Wave 3 & 4 (Backend Scalability & Pipeline Modularization):** Replaced `cluster__entities` join+distinct with `Exists(OuterRef('cluster_id'))`, added `select_related`/`prefetch_related` + shared `build_article_list_context`, extracted `_pick_better_lead_image` and `_refresh_derived_article_indexes` in `sumsaar/pipeline.py`, cached `extract_entities` in compaction, and added `SearchVector` update on `ClusterSplitView`.
+
+### P. Corpus-Normalized Feedback Analytics & Bounded EMA Personalization
+- [x] **Balanced Downvoting & Topic Attribution:** Updated `FeedbackAnalyticsView` to evaluate all active articles in the timeframe with gentle time decay (`half_life_hours = max(48h, window * 0.5)`) and Bayesian smoothing (`prior_strength = 5.0` anchored to corpus baseline, offset by weighted likes) so isolated downvotes on niche sub-stories don't penalize broad parent topics; updated `_update_interest_vector` to bounded EMA (`alpha = 0.10`/`0.15`) to prevent echo chambers.

@@ -31,6 +31,7 @@ from chitrapat.models import (
     RuntimeConfig,
     StoryCluster,
     SynthesizedArticle,
+    UserInteraction,
 )
 from chitrapat.serializers import (
     DataSourceSerializer,
@@ -538,79 +539,123 @@ class KeywordAnalyticsView(APIView):
 
 
 class FeedbackAnalyticsView(APIView):
-    """Aggregate most-downvoted topics and clusters to guide content gathering."""
+    """Aggregate corpus-normalized, gently recency-weighted downvoted topics and clusters."""
 
     permission_classes = [permissions.IsAdminUser]
 
     def get(self, request):
         tf = request.query_params.get('timeframe', '24h')
         cutoff = _timeframe_cutoff(tf)
+        now = timezone.now()
+        window_hours = max(24.0, (now - cutoff).total_seconds() / 3600.0)
+        # Gentle half-life (>= 48h) so recent votes nudge without creating a feedback loop.
+        half_life_hours = max(48.0, window_hours * 0.5)
 
-        articles = (
+        interactions = UserInteraction.objects.filter(
+            interaction_type__in=['like', 'downvote'],
+            timestamp__gte=cutoff,
+        ).values_list('article_id', 'interaction_type', 'timestamp')
+
+        weighted_by_article = {}
+        raw_by_article = {}
+        for aid, itype, ts in interactions:
+            age_hours = max(0.0, (now - ts).total_seconds() / 3600.0)
+            decay = 0.5 ** (age_hours / half_life_hours)
+            w_bucket = weighted_by_article.setdefault(aid, {'like': 0.0, 'downvote': 0.0})
+            r_bucket = raw_by_article.setdefault(aid, {'like': 0, 'downvote': 0})
+            w_bucket[itype] += decay
+            r_bucket[itype] += 1
+
+        articles = list(
             SynthesizedArticle.objects.select_related('cluster')
-            .annotate(
-                downvotes=Count(
-                    'userinteraction',
-                    filter=Q(
-                        userinteraction__interaction_type='downvote',
-                        userinteraction__timestamp__gte=cutoff,
-                    ),
-                ),
-                likes=Count(
-                    'userinteraction',
-                    filter=Q(
-                        userinteraction__interaction_type='like',
-                        userinteraction__timestamp__gte=cutoff,
-                    ),
-                ),
-            )
-            .filter(downvotes__gt=0)
-            .order_by('-downvotes', 'likes', '-updated_at')
+            .filter(Q(updated_at__gte=cutoff) | Q(id__in=raw_by_article.keys()))
+            .order_by('-updated_at')
         )
 
         topic_stats = {}
-        clusters = []
+        downvoted_articles = []
+        global_w_downvotes = 0.0
         for art in articles:
+            r_counts = raw_by_article.get(art.id, {'like': 0, 'downvote': 0})
+            w_counts = weighted_by_article.get(art.id, {'like': 0.0, 'downvote': 0.0})
+            global_w_downvotes += w_counts['downvote']
+
             for t in art.topics or []:
                 bucket = topic_stats.setdefault(
-                    t, {'topic': t, 'downvotes': 0, 'likes': 0, 'clusters': 0}
-                )
-                bucket['downvotes'] += art.downvotes
-                bucket['likes'] += art.likes
-                bucket['clusters'] += 1
-
-            if len(clusters) < 20:
-                sources_set = set()
-                for s in art.sources or []:
-                    if isinstance(s, dict):
-                        label = s.get('outlet') or urlparse(s.get('url', '')).netloc or s.get('url', '')
-                    else:
-                        label = urlparse(str(s)).netloc or str(s)
-                    if label:
-                        sources_set.add(label)
-                clusters.append(
+                    t,
                     {
-                        'cluster_id': art.cluster_id,
-                        'article_id': art.id,
-                        'headline': art.headline,
-                        'status': art.cluster.status,
-                        'topics': art.topics or [],
-                        'downvotes': art.downvotes,
-                        'likes': art.likes,
-                        'sources': sorted(sources_set),
-                    }
+                        'topic': t,
+                        'downvotes': 0,
+                        'likes': 0,
+                        'clusters': 0,
+                        'total_clusters': 0,
+                        'w_downvotes': 0.0,
+                        'w_likes': 0.0,
+                    },
                 )
+                bucket['total_clusters'] += 1
+                bucket['downvotes'] += r_counts['downvote']
+                bucket['likes'] += r_counts['like']
+                bucket['w_downvotes'] += w_counts['downvote']
+                bucket['w_likes'] += w_counts['like']
+                if r_counts['downvote'] > 0:
+                    bucket['clusters'] += 1
+
+            if r_counts['downvote'] > 0:
+                downvoted_articles.append((art, r_counts))
+
+        downvoted_articles.sort(
+            key=lambda item: (-item[1]['downvote'], item[1]['like'], -item[0].updated_at.timestamp())
+        )
+
+        clusters = []
+        for art, r_counts in downvoted_articles[:20]:
+            sources_set = set()
+            for s in art.sources or []:
+                if isinstance(s, dict):
+                    label = s.get('outlet') or urlparse(s.get('url', '')).netloc or s.get('url', '')
+                else:
+                    label = urlparse(str(s)).netloc or str(s)
+                if label:
+                    sources_set.add(label)
+            clusters.append(
+                {
+                    'cluster_id': art.cluster_id,
+                    'article_id': art.id,
+                    'headline': art.headline,
+                    'status': art.cluster.status,
+                    'topics': art.topics or [],
+                    'downvotes': r_counts['downvote'],
+                    'likes': r_counts['like'],
+                    'sources': sorted(sources_set),
+                }
+            )
+
+        # Bayesian smoothing across the full active article base prevents high-volume broad topics
+        # (e.g., a country/state tag with 49 normal articles and 1 bad post) from being penalized.
+        prior_strength = 5.0
+        baseline_rate = global_w_downvotes / max(1, len(articles))
 
         topics = []
         for bucket in topic_stats.values():
-            total = bucket['downvotes'] + bucket['likes']
+            if bucket['downvotes'] <= 0:
+                continue
+            total_votes = bucket['downvotes'] + bucket['likes']
+            effective_neg = max(0.0, bucket['w_downvotes'] - 0.5 * bucket['w_likes'])
+            denom = bucket['total_clusters'] + prior_strength
+            smoothed_score = (effective_neg + prior_strength * baseline_rate) / denom
             topics.append(
                 {
-                    **bucket,
-                    'downvote_ratio': round(bucket['downvotes'] / total, 2) if total else 0.0,
+                    'topic': bucket['topic'],
+                    'downvotes': bucket['downvotes'],
+                    'likes': bucket['likes'],
+                    'clusters': bucket['clusters'],
+                    'total_clusters': bucket['total_clusters'],
+                    'score': round(smoothed_score, 3),
+                    'downvote_ratio': round(bucket['downvotes'] / total_votes, 2) if total_votes else 0.0,
                 }
             )
-        topics.sort(key=lambda r: (-r['downvotes'], r['likes'], r['topic']))
+        topics.sort(key=lambda r: (-r['score'], -r['downvotes'], r['likes'], r['topic']))
 
         return Response({'timeframe': tf, 'topics': topics[:20], 'clusters': clusters})
 

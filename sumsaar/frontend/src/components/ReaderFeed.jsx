@@ -148,7 +148,7 @@ export default function ReaderFeed({
     ]
   );
 
-  const isServerPaginated = Boolean(onServerPageChange && serverTotalCount > 0);
+  const isServerPaginated = Boolean(onServerPageChange && serverTotalCount > 0 && !searchQuery.trim());
   const totalCount = isServerPaginated ? serverTotalCount : filtered.length;
   const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
   const safePage = Math.min(isServerPaginated ? serverPage : currentPage, totalPages);
@@ -158,6 +158,9 @@ export default function ReaderFeed({
     const clamped = Math.max(1, Math.min(totalPages, p));
     if (isServerPaginated) onServerPageChange(clamped);
     else setCurrentPage(clamped);
+    if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
   };
 
   const pageNumbers = (() => {

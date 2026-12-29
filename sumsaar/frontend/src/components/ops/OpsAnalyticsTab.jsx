@@ -60,13 +60,14 @@ export default function OpsAnalyticsTab({
                     <th>Downvotes</th>
                     <th>Likes</th>
                     <th>Ratio</th>
-                    <th>Clusters</th>
+                    <th title="Downvoted clusters / total active clusters in window">Clusters</th>
+                    <th title="Bayesian-smoothed corpus-weighted score">Score</th>
                   </tr>
                 </thead>
                 <tbody>
                   {downvotedTopics.length === 0 ? (
                     <tr>
-                      <td colSpan={5} className="text-center sumsaar-muted py-3">
+                      <td colSpan={6} className="text-center sumsaar-muted py-3">
                         No downvoted topics in this window.
                       </td>
                     </tr>
@@ -79,7 +80,12 @@ export default function OpsAnalyticsTab({
                         </td>
                         <td>{row.likes}</td>
                         <td>{Math.round((row.downvote_ratio || 0) * 100)}%</td>
-                        <td>{row.clusters}</td>
+                        <td>
+                          {row.clusters}/{row.total_clusters ?? row.clusters}
+                        </td>
+                        <td>
+                          <Badge bg="secondary">{row.score ?? row.downvote_ratio ?? 0}</Badge>
+                        </td>
                       </tr>
                     ))
                   )}

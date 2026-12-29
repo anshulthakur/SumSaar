@@ -1411,4 +1411,94 @@ describe('Section J Expanded Frontend Coverage', () => {
     });
     expect(dirtyMapped.tldr).toBe('State regulators flagged essential drugs.');
   });
+
+  it('scrolls to top when changing feed page', () => {
+    const scrollSpy = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    const onServerPageChange = vi.fn();
+    const stories = Array.from({ length: 12 }, (_, idx) => ({
+      id: idx + 1,
+      cluster_id: idx + 1,
+      headline: `Story ${idx + 1}`,
+      summary: `Summary ${idx + 1}`,
+      status: 'developing',
+      topics: ['World'],
+      sources: [{ name: 'Wire', url: 'https://example.com' }],
+      updated_at: '2026-12-29T00:00:00Z',
+    }));
+
+    render(
+      <ReaderFeed
+        stories={stories}
+        availableTopics={['World']}
+        selectedTopic="All"
+        setSelectedTopic={vi.fn()}
+        statusFilter="all"
+        setStatusFilter={vi.fn()}
+        feedMode="all"
+        setFeedMode={vi.fn()}
+        searchQuery=""
+        followedTopics={[]}
+        excludedTopics={[]}
+        onSelectStory={vi.fn()}
+        pageSize={12}
+        serverPage={1}
+        serverTotalCount={24}
+        onServerPageChange={onServerPageChange}
+      />
+    );
+
+    fireEvent.click(screen.getByText('2'));
+    expect(onServerPageChange).toHaveBeenCalledWith(2);
+    expect(scrollSpy).toHaveBeenCalledWith({ top: 0, behavior: 'smooth' });
+    scrollSpy.mockRestore();
+  });
+
+  it('uses search result count instead of stale serverTotalCount when searching', () => {
+    const searchHits = [
+      {
+        id: 101,
+        cluster_id: 101,
+        headline: 'Kerala Bridge Opens',
+        summary: 'New bridge opened in Kerala.',
+        status: 'developing',
+        topics: ['Kerala'],
+        sources: [{ name: 'Wire', url: 'https://example.com/1' }],
+        updated_at: '2026-12-29T00:00:00Z',
+      },
+      {
+        id: 102,
+        cluster_id: 102,
+        headline: 'Kerala Port Expansion',
+        summary: 'Port capacity expanded in Kerala.',
+        status: 'developing',
+        topics: ['Kerala'],
+        sources: [{ name: 'Wire', url: 'https://example.com/2' }],
+        updated_at: '2026-12-29T00:00:00Z',
+      },
+    ];
+
+    render(
+      <ReaderFeed
+        stories={searchHits}
+        availableTopics={['Kerala']}
+        selectedTopic="All"
+        setSelectedTopic={vi.fn()}
+        statusFilter="all"
+        setStatusFilter={vi.fn()}
+        feedMode="all"
+        setFeedMode={vi.fn()}
+        searchQuery="Kerala"
+        followedTopics={[]}
+        excludedTopics={[]}
+        onSelectStory={vi.fn()}
+        pageSize={12}
+        serverPage={1}
+        serverTotalCount={2301}
+        onServerPageChange={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText(/Showing 1–2 of 2 stories/i)).toBeInTheDocument();
+    expect(screen.queryByText(/2301/)).not.toBeInTheDocument();
+  });
 });

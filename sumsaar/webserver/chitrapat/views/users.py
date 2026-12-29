@@ -151,17 +151,19 @@ class UserPreferencesView(APIView):
 
 
 def _update_interest_vector(user, article: SynthesizedArticle, weight: float) -> None:
-    """Asymmetrically shift UserProfile.interest_vector (+0.15 like, -0.25 downvote)."""
+    """Gently shift UserProfile.interest_vector via bounded EMA to avoid echo chambers."""
     vec_obj = ArticleVector.objects.filter(article=article).first()
     if vec_obj is None or vec_obj.embedding is None:
         return
     art_vec = np.array(vec_obj.embedding, dtype=np.float32)
+    alpha = min(0.20, abs(float(weight)))
+    sign = 1.0 if weight >= 0 else -1.0
     profile, _ = UserProfile.objects.get_or_create(user=user)
     if profile.interest_vector is not None:
         cur = np.array(profile.interest_vector, dtype=np.float32)
-        updated = cur + (weight * art_vec)
+        updated = ((1.0 - alpha) * cur) + (alpha * sign * art_vec)
     else:
-        updated = weight * art_vec
+        updated = alpha * sign * art_vec
     norm = float(np.linalg.norm(updated))
     if norm > 1e-6:
         updated = updated / norm
@@ -193,12 +195,12 @@ class ArticleInteractionView(APIView):
             UserInteraction.objects.filter(
                 user=request.user, article=article, interaction_type='downvote'
             ).delete()
-            _update_interest_vector(request.user, article, +0.15)
+            _update_interest_vector(request.user, article, +0.10)
         elif itype == 'downvote':
             UserInteraction.objects.filter(
                 user=request.user, article=article, interaction_type='like'
             ).delete()
-            _update_interest_vector(request.user, article, -0.25)
+            _update_interest_vector(request.user, article, -0.15)
         UserInteraction.objects.create(
             user=request.user, article=article, interaction_type=itype
         )

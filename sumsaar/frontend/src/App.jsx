@@ -794,8 +794,8 @@ export default function App() {
                 setServerPage(1);
               }}
               serverPage={serverPage}
-              serverTotalCount={serverTotalCount}
-              onServerPageChange={handleServerPageChange}
+              serverTotalCount={searchResults !== null ? 0 : serverTotalCount}
+              onServerPageChange={searchResults !== null ? undefined : handleServerPageChange}
             />
           )
         ) : activeMode === 'profile' ? (
