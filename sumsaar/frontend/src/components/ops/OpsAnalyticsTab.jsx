@@ -9,6 +9,7 @@ export default function OpsAnalyticsTab({
   setAnalyticsTimeframe,
   setConfirmAction,
   onPruneCluster,
+  onFlagAction,
 }) {
   const rows = (liveKeywords || []).map((row) => ({
     keyword: `${row.entity_type}: ${row.entity}`,
@@ -17,6 +18,7 @@ export default function OpsAnalyticsTab({
   }));
   const downvotedTopics = liveFeedback?.topics || [];
   const downvotedClusters = liveFeedback?.clusters || [];
+  const openFlags = liveFeedback?.flags || [];
 
   return (
     <div className="d-flex flex-column gap-3">
@@ -181,6 +183,79 @@ export default function OpsAnalyticsTab({
           </Card>
         </Col>
       </Row>
+
+      <Card className="sumsaar-surface rounded-3">
+        <Card.Body>
+          <Card.Title className="h6 fw-bold mb-3">
+            Flagged Inaccuracies ({openFlags.length} open)
+          </Card.Title>
+          <Table responsive hover size="sm" className="mb-0">
+            <thead>
+              <tr>
+                <th>Article / Cluster</th>
+                <th>Target</th>
+                <th>Excerpt &amp; Reason</th>
+                <th>Reporter</th>
+                {onFlagAction && <th className="text-end">Action</th>}
+              </tr>
+            </thead>
+            <tbody>
+              {openFlags.length === 0 ? (
+                <tr>
+                  <td colSpan={onFlagAction ? 5 : 4} className="text-center sumsaar-muted py-3">
+                    No open inaccuracy flags in this window.
+                  </td>
+                </tr>
+              ) : (
+                openFlags.map((fl) => (
+                  <tr key={fl.id}>
+                    <td className="small">
+                      <div className="fw-semibold">{fl.headline}</div>
+                      <span className="sumsaar-muted">
+                        Article #{fl.article_id} · Cluster #{fl.cluster_id}
+                      </span>
+                    </td>
+                    <td>
+                      <Badge bg="warning" text="dark" className="text-capitalize">
+                        {fl.target_type} #{fl.target_index + 1}
+                      </Badge>
+                    </td>
+                    <td className="small">
+                      <div>{fl.target_excerpt || '—'}</div>
+                      {fl.reason && (
+                        <div className="sumsaar-muted mt-1">
+                          Reason: <strong>{fl.reason}</strong>
+                        </div>
+                      )}
+                    </td>
+                    <td className="small sumsaar-muted">{fl.reporter}</td>
+                    {onFlagAction && (
+                      <td className="text-end text-nowrap">
+                        <div className="d-inline-flex gap-1">
+                          <Button
+                            size="sm"
+                            variant="outline-success"
+                            onClick={() => onFlagAction(fl.id, 'resolved')}
+                          >
+                            Resolve
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline-secondary"
+                            onClick={() => onFlagAction(fl.id, 'dismissed')}
+                          >
+                            Dismiss
+                          </Button>
+                        </div>
+                      </td>
+                    )}
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </Table>
+        </Card.Body>
+      </Card>
 
       <Card className="sumsaar-surface rounded-3">
         <Card.Body>

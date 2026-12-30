@@ -1,4 +1,5 @@
 import logging
+import re
 from typing import Dict, List, Set, Tuple
 
 import spacy
@@ -47,6 +48,13 @@ def get_spacy_nlp():
     return _SPACY_NLP
 
 
+def _normalize_entity(text: str) -> str:
+    cleaned = re.sub(r'\s+', ' ', (text or '').strip().lower())
+    cleaned = re.sub(r"^(?:the|an|a)\s+", '', cleaned)
+    cleaned = re.sub(r"(?:'s|’s)$", '', cleaned)
+    return cleaned.strip()
+
+
 def extract_entities(text: str) -> List[Tuple[str, str]]:
     """Extract deduplicated (entity, entity_type) pairs via spaCy NER."""
     nlp = get_spacy_nlp()
@@ -55,7 +63,7 @@ def extract_entities(text: str) -> List[Tuple[str, str]]:
     results: List[Tuple[str, str]] = []
     for ent in doc.ents:
         if ent.label_ in ENTITY_LABELS:
-            pair = (ent.text.strip().lower(), ent.label_)
+            pair = (_normalize_entity(ent.text), ent.label_)
             if pair[0] and pair not in seen:
                 seen.add(pair)
                 results.append(pair)
@@ -88,6 +96,7 @@ def verify_event_matches_batch(
     rerank_indices: List[int] = []
     rerank_docs: List[str] = []
     jaccards: Dict[int, float] = {}
+    has_entities_map: Dict[int, bool] = {}
     shared_map: Dict[int, List[str]] = {}
 
     for idx, cand_text in enumerate(candidate_texts):
@@ -108,20 +117,10 @@ def verify_event_matches_batch(
             )
             continue
 
-        if (all_in and all_cand) and entity_jaccard < min_entity_jaccard:
-            results[idx] = (
-                False,
-                {
-                    'rerank_score': 0.0,
-                    'entity_jaccard': round(entity_jaccard, 4),
-                    'shared_entities': sorted(all_in & all_cand),
-                },
-            )
-            continue
-
         rerank_indices.append(idx)
         rerank_docs.append((cand_text or '')[:1000])
         jaccards[idx] = entity_jaccard
+        has_entities_map[idx] = bool(all_in and all_cand)
         shared_map[idx] = sorted(all_in & all_cand)
 
     if rerank_docs:
@@ -129,11 +128,18 @@ def verify_event_matches_batch(
         scores = list(reranker.rerank((incoming_text or '')[:1000], rerank_docs))
         for idx, score in zip(rerank_indices, scores):
             rerank_score = float(score)
+            entity_jaccard = jaccards[idx]
+            # Strong cross-encoder matches override noisy/low NER Jaccard (e.g. FAA vs Federal Aviation Administration);
+            # borderline scores still require minimum entity overlap when both sides have entities.
+            has_entities = has_entities_map[idx]
+            passed = rerank_score >= rerank_threshold and (
+                rerank_score >= 1.0 or not has_entities or entity_jaccard >= min_entity_jaccard
+            )
             results[idx] = (
-                rerank_score >= rerank_threshold,
+                passed,
                 {
                     'rerank_score': round(rerank_score, 4),
-                    'entity_jaccard': round(jaccards[idx], 4),
+                    'entity_jaccard': round(entity_jaccard, 4),
                     'shared_entities': shared_map[idx],
                 },
             )

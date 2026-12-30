@@ -67,6 +67,19 @@ def resynthesize_developing_clusters(cluster_id=None):
     queue='llm',
     autoretry_for=(Exception,),
     retry_backoff=True,
+    max_retries=1,
+)
+def generate_daily_brief_task():
+    """Periodic or on-demand Daily Brief synthesis over top corroborated stories."""
+    from sumsaar.brief import generate_and_save_daily_brief
+
+    generate_and_save_daily_brief(use_llm=True)
+
+
+@shared_task(
+    queue='llm',
+    autoretry_for=(Exception,),
+    retry_backoff=True,
     max_retries=2,
 )
 def compact_developing_clusters(max_distance: float = 0.28, limit: int = 50):

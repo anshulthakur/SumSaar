@@ -26,6 +26,7 @@ from chitrapat.models import (
     ArticleVector,
     ClusterEntity,
     DataSource,
+    InaccuracyFlag,
     PipelineEvent,
     RawArticle,
     RuntimeConfig,
@@ -665,7 +666,42 @@ class FeedbackAnalyticsView(APIView):
             )
         topics.sort(key=lambda r: (-r['score'], -r['downvotes'], r['likes'], r['topic']))
 
-        return Response({'timeframe': tf, 'topics': topics[:20], 'clusters': clusters})
+        open_flags = [
+            {
+                'id': f.id,
+                'article_id': f.article_id,
+                'cluster_id': f.article.cluster_id,
+                'headline': f.article.headline,
+                'target_type': f.target_type,
+                'target_index': f.target_index,
+                'target_excerpt': f.target_excerpt,
+                'reason': f.reason,
+                'reporter': f.user.username if f.user else 'guest',
+                'created_at': f.created_at.isoformat(),
+            }
+            for f in InaccuracyFlag.objects.select_related('article', 'user')
+            .filter(status='open', created_at__gte=cutoff)
+            .order_by('-created_at')[:30]
+        ]
+
+        return Response({'timeframe': tf, 'topics': topics[:20], 'clusters': clusters, 'flags': open_flags})
+
+
+class FlagActionView(APIView):
+    """Mark an InaccuracyFlag as resolved or dismissed."""
+
+    permission_classes = [permissions.IsAdminUser]
+
+    def post(self, request, pk, action):
+        flag = get_object_or_404(InaccuracyFlag, pk=pk)
+        if action not in ('resolved', 'dismissed', 'open'):
+            return Response(
+                {'detail': 'Invalid flag action.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        flag.status = action
+        flag.save(update_fields=['status'])
+        return Response({'id': flag.id, 'status': flag.status})
 
 
 class RuntimeConfigView(APIView):
@@ -746,3 +782,15 @@ class RawArticleReprocessView(APIView):
 
         process_item_task.delay(raw_article.id, bypass_noise_gate=True)
         return Response({'queued': True, 'raw_article_id': raw_article.id, 'bypass_noise_gate': True})
+
+
+class DailyBriefRefreshView(APIView):
+    """Queue an on-demand regeneration of the rolling Daily Brief."""
+
+    permission_classes = [permissions.IsAdminUser]
+
+    def post(self, request):
+        from chitrapat.tasks import generate_daily_brief_task
+
+        generate_daily_brief_task.delay()
+        return Response({'queued': True})

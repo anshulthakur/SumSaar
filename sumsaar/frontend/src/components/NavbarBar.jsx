@@ -111,6 +111,17 @@ export default function NavbarBar({
                 Reader Feed
               </Nav.Link>
               <Nav.Link
+                active={activeMode === 'brief'}
+                onClick={() => handleModeSwitch('brief')}
+                style={{
+                  color: activeMode === 'brief' ? 'var(--accent-color)' : 'var(--text-color)',
+                  fontWeight: activeMode === 'brief' ? 600 : 400,
+                }}
+              >
+                <i className="bi bi-binoculars me-1" />
+                Daily Brief
+              </Nav.Link>
+              <Nav.Link
                 active={activeMode === 'map'}
                 onClick={() => handleModeSwitch('map')}
                 style={{

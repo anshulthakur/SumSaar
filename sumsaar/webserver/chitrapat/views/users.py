@@ -11,7 +11,14 @@ from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
-from chitrapat.models import ArticleVector, SynthesizedArticle, UserInteraction, UserProfile
+from chitrapat.geo import normalize_country_code
+from chitrapat.models import (
+    ArticleVector,
+    InaccuracyFlag,
+    SynthesizedArticle,
+    UserInteraction,
+    UserProfile,
+)
 
 
 class UIPreferencesSchema(BaseModel):
@@ -34,6 +41,7 @@ def _serialize_preferences(profile: UserProfile) -> dict:
     return {
         'followed_topics': profile.followed_topics,
         'excluded_topics': profile.excluded_topics,
+        'home_country': profile.home_country or '',
         'ui_preferences': ui,
         'page_size': ui['page_size'],
     }
@@ -119,6 +127,19 @@ class UserPreferencesView(APIView):
                     )
                 profile.excluded_topics = [str(t).strip() for t in request.data['excluded_topics'] if str(t).strip()]
                 update_fields.append('excluded_topics')
+            if 'home_country' in request.data:
+                raw_hc = str(request.data.get('home_country') or '').strip()
+                if not raw_hc:
+                    profile.home_country = ''
+                else:
+                    norm_hc = normalize_country_code(raw_hc)
+                    if not norm_hc:
+                        return Response(
+                            {'detail': 'Invalid home_country ISO-3166 code or country name.'},
+                            status=status.HTTP_400_BAD_REQUEST,
+                        )
+                    profile.home_country = norm_hc
+                update_fields.append('home_country')
 
             incoming_ui = dict(profile.ui_preferences or {})
             has_ui_update = False
@@ -205,3 +226,43 @@ class ArticleInteractionView(APIView):
             user=request.user, article=article, interaction_type=itype
         )
         return Response({'active': True, 'interaction_type': itype})
+
+
+class ArticleFlagView(APIView):
+    """Allow readers or admins to flag an inaccurate summary section or timeline item."""
+
+    permission_classes = [permissions.AllowAny]
+
+    def post(self, request, pk):
+        article = get_object_or_404(SynthesizedArticle, pk=pk)
+        target_type = str(request.data.get('target_type') or '').strip()
+        if target_type not in ('summary', 'timeline'):
+            return Response(
+                {'detail': 'target_type must be "summary" or "timeline".'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        try:
+            target_index = max(0, int(request.data.get('target_index', 0)))
+        except (TypeError, ValueError):
+            target_index = 0
+        target_excerpt = str(request.data.get('target_excerpt') or '').strip()[:400]
+        reason = str(request.data.get('reason') or '').strip()[:300]
+        user = request.user if getattr(request.user, 'is_authenticated', False) else None
+        flag = InaccuracyFlag.objects.create(
+            article=article,
+            user=user,
+            target_type=target_type,
+            target_index=target_index,
+            target_excerpt=target_excerpt,
+            reason=reason,
+        )
+        return Response(
+            {
+                'id': flag.id,
+                'article_id': article.id,
+                'target_type': flag.target_type,
+                'target_index': flag.target_index,
+                'status': flag.status,
+            },
+            status=status.HTTP_201_CREATED,
+        )

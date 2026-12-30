@@ -48,6 +48,8 @@ function toQuery(params = {}) {
 export const api = {
   health: () => request('/health/'),
   getTopics: () => request('/topics/'),
+  getDailyBrief: (params) => request(`/brief/${toQuery(params)}`),
+  refreshDailyBrief: () => request('/brief/refresh/', { method: 'POST' }),
   getCountryMapStats: () => request('/map/countries/'),
   getArticles: (params) => request(`/articles/${toQuery(params)}`),
   getArticle: (id) => request(`/articles/${id}/`),
@@ -74,6 +76,13 @@ export const api = {
     request(`/analytics/keywords/?timeframe=${encodeURIComponent(tf)}`),
   getFeedbackAnalytics: (tf = '24h') =>
     request(`/analytics/feedback/?timeframe=${encodeURIComponent(tf)}`),
+  flagArticleInaccuracy: (id, payload) =>
+    request(`/articles/${id}/flag/`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  flagAction: (id, action) =>
+    request(`/flags/${id}/${action}/`, { method: 'POST' }),
   getConfig: () => request('/config/'),
   saveConfig: (payload) =>
     request('/config/', { method: 'POST', body: JSON.stringify(payload) }),

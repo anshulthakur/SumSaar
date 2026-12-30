@@ -1,5 +1,6 @@
 import { Fragment, useState } from 'react';
-import { Badge, Button, Card, Col, Form, ListGroup, Pagination, Row, Tab, Tabs } from 'react-bootstrap';
+import { Badge, Button, Card, Col, Form, ListGroup, Modal, Pagination, Row, Tab, Tabs } from 'react-bootstrap';
+import { api } from '../api/client';
 import CachedSourceModal from './CachedSourceModal';
 import { trackEvent } from '../utils/analytics';
 
@@ -42,7 +43,7 @@ function renderInlineWithCitations(text, onCitationClick, allowFormatting = true
   });
 }
 
-function renderArticleBlock(block, idx, onCitationClick) {
+function renderArticleBlock(block, idx, onCitationClick, onFlagBlock, isFlagged = false) {
   const trimmed = String(block || '').trim();
   const headingMatch = trimmed.match(/^(#{1,6})\s+(.+)$/);
   if (headingMatch) {
@@ -58,9 +59,10 @@ function renderArticleBlock(block, idx, onCitationClick) {
   }
 
   const lines = trimmed.split('\n').map((l) => l.trim()).filter(Boolean);
+  let contentNode = null;
   if (lines.length > 0 && lines.every((l) => /^[-*]\s+/.test(l))) {
-    return (
-      <ul key={idx} className="mb-3 ps-4">
+    contentNode = (
+      <ul className="mb-0 ps-4 flex-grow-1">
         {lines.map((l, i) => (
           <li key={i} className="mb-1">
             {renderInlineWithCitations(l.replace(/^[-*]\s+/, ''), onCitationClick)}
@@ -68,10 +70,9 @@ function renderArticleBlock(block, idx, onCitationClick) {
         ))}
       </ul>
     );
-  }
-  if (lines.length > 0 && lines.every((l) => /^\d+\.\s+/.test(l))) {
-    return (
-      <ol key={idx} className="mb-3 ps-4">
+  } else if (lines.length > 0 && lines.every((l) => /^\d+\.\s+/.test(l))) {
+    contentNode = (
+      <ol className="mb-0 ps-4 flex-grow-1">
         {lines.map((l, i) => (
           <li key={i} className="mb-1">
             {renderInlineWithCitations(l.replace(/^\d+\.\s+/, ''), onCitationClick)}
@@ -79,22 +80,44 @@ function renderArticleBlock(block, idx, onCitationClick) {
         ))}
       </ol>
     );
+  } else {
+    contentNode = (
+      <p className="mb-0 flex-grow-1">
+        {renderInlineWithCitations(trimmed, onCitationClick)}
+      </p>
+    );
   }
 
   return (
-    <p key={idx} className="mb-3">
-      {renderInlineWithCitations(trimmed, onCitationClick)}
-    </p>
+    <div key={idx} className="d-flex align-items-start gap-2 mb-3">
+      {contentNode}
+      {onFlagBlock && (
+        <Button
+          size="sm"
+          variant={isFlagged ? 'warning' : 'link'}
+          className={`p-1 flex-shrink-0 ${isFlagged ? '' : 'sumsaar-muted'}`}
+          style={{ fontSize: '0.75rem' }}
+          onClick={() => onFlagBlock({ target_type: 'summary', target_index: idx, target_excerpt: trimmed })}
+          aria-label={`Flag summary section ${idx + 1} as inaccurate`}
+          title={isFlagged ? 'Flagged as inaccurate' : 'Flag section as inaccurate'}
+          disabled={isFlagged}
+        >
+          <i className={`bi ${isFlagged ? 'bi-flag-fill' : 'bi-flag'}`} />
+        </Button>
+      )}
+    </div>
   );
 }
 
-function TimelineList({ items, sources, onCitationClick }) {
+function TimelineList({ items, sources, onCitationClick, onFlagFact, flaggedKeys, offset = 0 }) {
   if (!items || items.length === 0) {
     return <div className="small sumsaar-muted py-2">No timeline events extracted yet.</div>;
   }
   return (
     <ListGroup variant="flush">
       {items.map((fact, idx) => {
+        const factIdx = offset + idx;
+        const isFlagged = Boolean(flaggedKeys?.has(`timeline:${factIdx}`));
         const matchedSrc = (sources || []).find(
           (s) => s.url === fact.source || s.outlet === fact.source
         );
@@ -106,7 +129,7 @@ function TimelineList({ items, sources, onCitationClick }) {
           >
             <div className="d-flex justify-content-between align-items-start gap-2">
               <span className="fw-semibold small">{fact.entity}</span>
-              <div className="d-flex gap-1">
+              <div className="d-flex align-items-center gap-1">
                 {!String(fact.timestamp || '').trim() && (
                   <Badge bg="secondary" style={{ fontSize: '0.62rem' }}>
                     Context
@@ -116,6 +139,26 @@ function TimelineList({ items, sources, onCitationClick }) {
                   <Badge bg="info" text="dark" style={{ fontSize: '0.65rem' }}>
                     Updated
                   </Badge>
+                )}
+                {onFlagFact && (
+                  <Button
+                    size="sm"
+                    variant={isFlagged ? 'warning' : 'link'}
+                    className={`p-0 px-1 ${isFlagged ? '' : 'sumsaar-muted'}`}
+                    style={{ fontSize: '0.72rem' }}
+                    onClick={() =>
+                      onFlagFact({
+                        target_type: 'timeline',
+                        target_index: factIdx,
+                        target_excerpt: `${fact.entity || ''}: ${fact.value || ''}`.trim(),
+                      })
+                    }
+                    aria-label={`Flag timeline item ${factIdx + 1} as inaccurate`}
+                    title={isFlagged ? 'Flagged as inaccurate' : 'Flag timeline item as inaccurate'}
+                    disabled={isFlagged}
+                  >
+                    <i className={`bi ${isFlagged ? 'bi-flag-fill' : 'bi-flag'}`} />
+                  </Button>
                 )}
               </div>
             </div>
@@ -153,12 +196,17 @@ export default function ArticleDetail({
   isAdmin = false,
   timelinePageSize,
   onTimelinePageSizeChange,
+  onFlagInaccuracy,
 }) {
   const [highlightedSourceId, setHighlightedSourceId] = useState(null);
   const [mainTab, setMainTab] = useState('briefing');
   const [activeTab, setActiveTab] = useState('timeline');
   const [showUndatedContext, setShowUndatedContext] = useState(true);
   const [cachedSource, setCachedSource] = useState(null);
+  const [flagDraft, setFlagDraft] = useState(null);
+  const [flagReason, setFlagReason] = useState('');
+  const [flagSubmitting, setFlagSubmitting] = useState(false);
+  const [flaggedKeys, setFlaggedKeys] = useState(() => new Set());
   const [localTimelinePageSize, setLocalTimelinePageSize] = useState(10);
   const [mainTimelinePage, setMainTimelinePage] = useState(1);
   const [sidebarPage, setSidebarPage] = useState({ timeline: 1, sources: 1, media: 1 });
@@ -182,6 +230,44 @@ export default function ArticleDetail({
     const idx = story.sources.findIndex((s) => s.id === sourceId);
     if (idx >= 0) {
       setSidebarPage((p) => ({ ...p, sources: Math.floor(idx / SIDEBAR_PAGE_SIZE) + 1 }));
+    }
+    if (typeof document !== 'undefined') {
+      setTimeout(() => {
+        const el = document.getElementById(`source-ref-${sourceId}`);
+        if (el && typeof el.scrollIntoView === 'function') {
+          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+      }, 60);
+    }
+  };
+
+  const handleOpenFlagModal = (draft) => {
+    setFlagDraft(draft);
+    setFlagReason('');
+  };
+
+  const handleSubmitFlag = async (e) => {
+    e.preventDefault();
+    if (!flagDraft) return;
+    setFlagSubmitting(true);
+    const payload = { ...flagDraft, reason: flagReason.trim() };
+    try {
+      if (onFlagInaccuracy) {
+        await onFlagInaccuracy(story.id, payload);
+      } else {
+        await api.flagArticleInaccuracy(story.id, payload);
+      }
+      setFlaggedKeys((prev) => {
+        const next = new Set(prev);
+        next.add(`${flagDraft.target_type}:${flagDraft.target_index}`);
+        return next;
+      });
+      setFlagDraft(null);
+      setFlagReason('');
+    } catch {
+      setFlagDraft(null);
+    } finally {
+      setFlagSubmitting(false);
     }
   };
 
@@ -350,7 +436,13 @@ export default function ArticleDetail({
 
                   <div className="sumsaar-article-body">
                     {story.paragraphs.map((p, idx) =>
-                      renderArticleBlock(p, idx, handleCitationClick)
+                      renderArticleBlock(
+                        p,
+                        idx,
+                        handleCitationClick,
+                        handleOpenFlagModal,
+                        flaggedKeys.has(`summary:${idx}`)
+                      )
                     )}
                   </div>
 
@@ -405,6 +497,9 @@ export default function ArticleDetail({
                     items={mainTimelineSlice}
                     sources={story.sources}
                     onCitationClick={handleCitationClick}
+                    onFlagFact={handleOpenFlagModal}
+                    flaggedKeys={flaggedKeys}
+                    offset={(safeMainPage - 1) * effectiveTimelinePageSize}
                   />
 
                   {mainTotalPages > 1 && (
@@ -490,6 +585,7 @@ export default function ArticleDetail({
                     {sourcesSlice.map((src) => (
                       <ListGroup.Item
                         key={src.id}
+                        id={`source-ref-${src.id}`}
                         className="px-2 py-2 rounded-2 mb-2"
                         style={{
                           backgroundColor:
@@ -597,6 +693,43 @@ export default function ArticleDetail({
         onHide={() => setCachedSource(null)}
         isAdmin={isAdmin}
       />
+
+      <Modal show={Boolean(flagDraft)} onHide={() => setFlagDraft(null)} centered contentClassName="sumsaar-modal">
+        <Form onSubmit={handleSubmitFlag}>
+          <Modal.Header closeButton>
+            <Modal.Title className="h6 fw-bold">Flag Potential Inaccuracy</Modal.Title>
+          </Modal.Header>
+          <Modal.Body className="d-flex flex-column gap-2">
+            <div className="small sumsaar-muted">
+              Target: <strong>{flagDraft?.target_type === 'timeline' ? 'Timeline Item' : 'Summary Section'}</strong>
+            </div>
+            {flagDraft?.target_excerpt && (
+              <div className="sumsaar-subpanel rounded-2 p-2 small">
+                {flagDraft.target_excerpt.slice(0, 220)}
+                {flagDraft.target_excerpt.length > 220 ? '…' : ''}
+              </div>
+            )}
+            <Form.Group>
+              <Form.Label className="small mb-1">Reason / What seems inaccurate? (optional)</Form.Label>
+              <Form.Control
+                size="sm"
+                className="sumsaar-input"
+                placeholder="e.g., Wrong date, misattributed quote, outdated figure"
+                value={flagReason}
+                onChange={(e) => setFlagReason(e.target.value)}
+              />
+            </Form.Group>
+          </Modal.Body>
+          <Modal.Footer>
+            <Button size="sm" variant="outline-secondary" onClick={() => setFlagDraft(null)}>
+              Cancel
+            </Button>
+            <Button size="sm" variant="warning" type="submit" disabled={flagSubmitting}>
+              {flagSubmitting ? 'Submitting...' : 'Submit Flag'}
+            </Button>
+          </Modal.Footer>
+        </Form>
+      </Modal>
     </div>
   );
 }

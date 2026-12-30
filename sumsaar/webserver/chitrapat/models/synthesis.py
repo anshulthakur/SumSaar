@@ -108,3 +108,24 @@ class ArticleVector(models.Model):
 
     def __str__(self):
         return f"Vector for {self.article.headline}"
+
+
+class DailyBrief(models.Model):
+    """Periodic bird's-eye executive briefing over top corroborated stories."""
+
+    brief_date = models.DateField(db_index=True)
+    edition = models.CharField(max_length=24, default='rolling_24h')
+    headline = models.CharField(max_length=300)
+    overview_bullets = models.JSONField(default=list)
+    sections = models.JSONField(default=list)
+    top_countries = models.JSONField(default=list)
+    top_entities = models.JSONField(default=list)
+    generation_ms = models.IntegerField(default=0)
+    generated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        unique_together = ('brief_date', 'edition')
+        ordering = ['-brief_date', '-generated_at']
+
+    def __str__(self):
+        return f"{self.brief_date} ({self.edition}): {self.headline}"

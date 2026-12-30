@@ -52,6 +52,16 @@ class TldrOutput(BaseModel):
     tldr: str
 
 
+class DailyBriefBullet(BaseModel):
+    text: str
+    cluster_ids: List[int] = []
+
+
+class DailyBriefOutput(BaseModel):
+    headline: str
+    overview_bullets: List[DailyBriefBullet] = []
+
+
 class LLMArticle(BaseModel):
     title: str
     tldr: str = ''
@@ -255,4 +265,19 @@ class Summarizer(LLM):
             'country names for the primary focus countries only, inferring from leaders/institutions/regions '
             'and ignoring passing mentions), and a chronologically ordered facts_timeline '
             'with populated timestamps (YYYY-MM-DD or Month YYYY) for each milestone.'
+        )
+
+
+class DailyBriefGenerator(LLM):
+    role_name = 'DailyBriefGenerator'
+    max_tokens = 768
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.system_prompt = (
+            'You are an executive news editor creating a calm, bird\'s-eye Daily Brief from the provided '
+            'corroborated stories. Produce a crisp edition headline and 3 to 5 concise overview bullets '
+            'summarizing the most consequential global and regional developments. '
+            'Each bullet must include cluster_ids referencing the exact cluster IDs provided. '
+            'Stay strictly factual and balanced without sensationalism.'
         )

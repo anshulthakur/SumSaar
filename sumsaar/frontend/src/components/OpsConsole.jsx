@@ -74,6 +74,7 @@ export default function OpsConsole({
     { role: 'Summarizer', label: 'New Stories & Compaction', override: false, baseUrl: 'http://192.168.111.150:11434/v1', model: 'qwen3.5:4b', reasoning: 'off', apiKey: '', maxTokens: '' },
     { role: 'StoryUpdater', label: 'Step 3: Narrative Synthesis', override: false, baseUrl: 'http://192.168.111.150:11434/v1', model: 'qwen3.5:4b', reasoning: 'off', apiKey: '', maxTokens: '' },
     { role: 'TldrGenerator', label: 'Step 4: TL;DR Summary', override: false, baseUrl: 'http://192.168.111.150:11434/v1', model: 'qwen3.5:4b', reasoning: 'off', apiKey: '', maxTokens: '' },
+    { role: 'DailyBriefGenerator', label: 'Daily Brief Synthesis', override: false, baseUrl: 'http://192.168.111.150:11434/v1', model: 'qwen3.5:4b', reasoning: 'off', apiKey: '', maxTokens: '' },
   ]);
 
   const notify = (msg) => {
@@ -382,6 +383,17 @@ export default function OpsConsole({
                 onRefreshStories?.();
               }
               notify(`Pruned Cluster #${clusterId} as rejected/noise`);
+            }}
+            onFlagAction={(flagId, action) => {
+              setLiveFeedback((prev) =>
+                prev
+                  ? { ...prev, flags: (prev.flags || []).filter((f) => f.id !== flagId) }
+                  : prev
+              );
+              if (apiConnected) {
+                api.flagAction(flagId, action).catch(() => {});
+              }
+              notify(`Marked Flag #${flagId} as ${action}`);
             }}
           />
         </Tab>

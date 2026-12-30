@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Badge, Button, Card, Col, Form, InputGroup, ListGroup, Row } from 'react-bootstrap';
+import { REGION_OPTIONS } from '../constants/preferences';
 import { ALL_TOPICS } from '../constants/topics';
 
 export default function ProfilePage({
@@ -15,6 +16,8 @@ export default function ProfilePage({
   onSortOrderChange,
   theme,
   onToggleTheme,
+  homeCountry = '',
+  onHomeCountryChange,
   bookmarkedStories,
   onSelectStory,
   onToggleBookmark,
@@ -115,6 +118,23 @@ export default function ProfilePage({
                     <option value="newest">Newest Added</option>
                     <option value="oldest">Oldest First</option>
                     <option value="sources">Most Sources</option>
+                  </Form.Select>
+                </Form.Group>
+
+                <Form.Group>
+                  <Form.Label className="small mb-1">Home Country / Region (Daily Brief)</Form.Label>
+                  <Form.Select
+                    size="sm"
+                    className="sumsaar-input"
+                    value={homeCountry}
+                    onChange={(e) => onHomeCountryChange?.(e.target.value)}
+                    aria-label="Home Country"
+                  >
+                    {REGION_OPTIONS.map((opt) => (
+                      <option key={opt.value || 'global'} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
                   </Form.Select>
                 </Form.Group>
 

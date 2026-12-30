@@ -28,6 +28,7 @@ export default function OpsOverviewTab({ liveOverview, beatConfigs = [], knobs =
     'reconcile',
     'llm',
     'tldr',
+    'daily_brief',
     'archive',
   ].map((stageName) => {
     const rows = (liveOverview?.stage_breakdown_24h || []).filter(

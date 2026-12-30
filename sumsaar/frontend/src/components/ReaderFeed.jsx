@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Badge, Button, ButtonGroup, Card, Col, Form, Pagination, Row } from 'react-bootstrap';
-import { ARTICLE_SORT_OPTIONS, VALID_PAGE_SIZES } from '../constants/preferences';
+import { ARTICLE_SORT_OPTIONS, REGION_OPTIONS, VALID_PAGE_SIZES } from '../constants/preferences';
 import { ALL_TOPICS, storyMatchesTopic } from '../constants/topics';
 import StoryCard from './StoryCard';
 import StoryGrid from './StoryGrid';
@@ -39,6 +39,11 @@ export default function ReaderFeed({
   serverPage = 1,
   serverTotalCount = 0,
   onServerPageChange,
+  dailyBrief = null,
+  homeCountry = '',
+  onHomeCountryChange,
+  onOpenFullBrief,
+  onSelectBriefArticle,
 }) {
   const [currentPage, setCurrentPage] = useState(1);
   const [localPageSize, setLocalPageSize] = useState(8);
@@ -58,6 +63,20 @@ export default function ReaderFeed({
   const setDateTo = setControlledDateTo ?? setLocalDateTo;
   const [topicSearch, setTopicSearch] = useState('');
   const [topicRankMode, setTopicRankMode] = useState('hot');
+  const [briefCollapsed, setBriefCollapsed] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    return localStorage.getItem('sumsaar-brief-collapsed') === '1';
+  });
+
+  const toggleBriefCollapsed = () => {
+    setBriefCollapsed((prev) => {
+      const next = !prev;
+      if (typeof window !== 'undefined') {
+        localStorage.setItem('sumsaar-brief-collapsed', next ? '1' : '0');
+      }
+      return next;
+    });
+  };
 
   const rankedTopics = useMemo(() => {
     const nowMs = Date.now();
@@ -203,8 +222,109 @@ export default function ReaderFeed({
     />
   );
 
+  const briefItems =
+    feedMode === 'following' && (dailyBrief?.personalized_highlights || []).length > 0
+      ? dailyBrief.personalized_highlights.slice(0, 3)
+      : null;
+  const briefBullets = (dailyBrief?.overview_bullets || []).slice(0, 3);
+  const showBriefBanner = Boolean(
+    dailyBrief && (briefItems?.length || briefBullets.length) && !searchQuery.trim()
+  );
+
   return (
     <div>
+      {showBriefBanner && (
+        <Card className="sumsaar-surface rounded-3 mb-3">
+          <Card.Body className="py-2 px-3">
+            <div className="d-flex flex-wrap justify-content-between align-items-center gap-2">
+              <div className="d-flex align-items-center gap-2">
+                <i className="bi bi-binoculars" />
+                <span className="fw-bold small">
+                  {feedMode === 'following'
+                    ? "Today's Brief — For You & Your Region"
+                    : dailyBrief.headline || "Today's Brief"}
+                </span>
+                {dailyBrief.user_country && (
+                  <Badge bg="info" text="dark" className="fw-normal">
+                    {dailyBrief.user_country}
+                  </Badge>
+                )}
+              </div>
+              <div className="d-flex flex-wrap align-items-center gap-2">
+                {onHomeCountryChange && (
+                  <Form.Select
+                    size="sm"
+                    className="sumsaar-input py-0"
+                    style={{ width: 'auto', fontSize: '0.78rem' }}
+                    value={homeCountry}
+                    onChange={(e) => onHomeCountryChange(e.target.value)}
+                    aria-label="Brief Region"
+                  >
+                    {REGION_OPTIONS.map((opt) => (
+                      <option key={opt.value || 'global'} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </Form.Select>
+                )}
+                {onOpenFullBrief && (
+                  <Button
+                    size="sm"
+                    variant="link"
+                    className="p-0 text-decoration-none small"
+                    onClick={onOpenFullBrief}
+                  >
+                    Open Full Brief →
+                  </Button>
+                )}
+                <Button
+                  size="sm"
+                  variant="outline-secondary"
+                  className="py-0 px-2"
+                  onClick={toggleBriefCollapsed}
+                  aria-expanded={!briefCollapsed}
+                >
+                  {briefCollapsed ? 'Show' : 'Hide'}
+                </Button>
+              </div>
+            </div>
+            {!briefCollapsed && (
+              <div className="mt-2 pt-2 border-top" style={{ borderColor: 'var(--panel-border)' }}>
+                {briefItems ? (
+                  <Row className="g-2">
+                    {briefItems.map((it) => (
+                      <Col key={it.article_id} xs={12} md={4}>
+                        <div
+                          className="sumsaar-subpanel rounded-2 p-2 h-100 sumsaar-clickable"
+                          onClick={() => onSelectBriefArticle?.(it.article_id)}
+                        >
+                          <div className="d-flex flex-wrap gap-1 mb-1">
+                            {(it.relevance_reasons || []).slice(0, 2).map((r) => (
+                              <Badge key={r} bg="primary" className="fw-normal" style={{ fontSize: '0.65rem' }}>
+                                {r}
+                              </Badge>
+                            ))}
+                            <Badge bg="secondary" className="fw-normal ms-auto" style={{ fontSize: '0.65rem' }}>
+                              {it.sources_count} src
+                            </Badge>
+                          </div>
+                          <div className="small fw-semibold">{it.headline}</div>
+                        </div>
+                      </Col>
+                    ))}
+                  </Row>
+                ) : (
+                  <ul className="mb-0 ps-3 small d-flex flex-column gap-1">
+                    {briefBullets.map((b, idx) => (
+                      <li key={idx}>{b.text}</li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+          </Card.Body>
+        </Card>
+      )}
       <Row className="align-items-center g-2 mb-3">
         <Col xs={12} md="auto" className="d-flex flex-wrap gap-2">
           <ButtonGroup size="sm">

@@ -11,6 +11,7 @@ import { mapArticle } from './utils/mappers';
 
 const ArticleDetail = lazy(() => import('./components/ArticleDetail'));
 const CompliancePage = lazy(() => import('./components/CompliancePage'));
+const DailyBriefPage = lazy(() => import('./components/DailyBriefPage'));
 const OpsConsole = lazy(() => import('./components/OpsConsole'));
 const ProfilePage = lazy(() => import('./components/ProfilePage'));
 const WorldMapExplorer = lazy(() => import('./components/WorldMapExplorer'));
@@ -28,6 +29,21 @@ function readPageSizeCookie() {
 function writePageSizeCookie(size) {
   if (typeof document === 'undefined') return;
   document.cookie = `sumsaar_page_size=${size}; path=/; max-age=31536000; SameSite=Lax`;
+}
+
+function readHomeCountryCookie() {
+  if (typeof document === 'undefined') return '';
+  const match = document.cookie.match(/(?:^| )sumsaar_home_country=([A-Za-z]{2})/);
+  return match ? match[1].toUpperCase() : '';
+}
+
+function writeHomeCountryCookie(code) {
+  if (typeof document === 'undefined') return;
+  if (!code) {
+    document.cookie = 'sumsaar_home_country=; path=/; max-age=0; SameSite=Lax';
+  } else {
+    document.cookie = `sumsaar_home_country=${code.toUpperCase()}; path=/; max-age=31536000; SameSite=Lax`;
+  }
 }
 
 export function parseRoute(pathname, search = '') {
@@ -50,6 +66,9 @@ export function parseRoute(pathname, search = '') {
   }
   if (parts[0] === 'map') {
     return { mode: 'map', storyId: null, opsTab: 'overview', feedMode: 'all', page: 1 };
+  }
+  if (parts[0] === 'brief') {
+    return { mode: 'brief', storyId: null, opsTab: 'overview', feedMode: 'all', page: 1 };
   }
   if (['about', 'publishers', 'terms', 'privacy'].includes(parts[0])) {
     return { mode: parts[0], storyId: null, opsTab: 'overview', feedMode: 'all', page: 1 };
@@ -98,7 +117,10 @@ export default function App() {
   const [searchResults, setSearchResults] = useState(null);
   const [topicResults, setTopicResults] = useState(null);
   const [sortOrder, setSortOrder] = useState('last_modified');
-  const [wireMode, setWireMode] = useState('all');
+  const [wireMode, setWireMode] = useState('multi');
+  const [homeCountry, setHomeCountry] = useState(readHomeCountryCookie);
+  const [dailyBrief, setDailyBrief] = useState(null);
+  const [briefLoading, setBriefLoading] = useState(false);
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
   const [serverTopics, setServerTopics] = useState([]);
@@ -191,6 +213,10 @@ export default function App() {
     if (!prefs) return;
     setFollowedTopics(prefs.followed_topics || []);
     setExcludedTopics(prefs.excluded_topics || []);
+    if (prefs.home_country) {
+      setHomeCountry(prefs.home_country);
+      writeHomeCountryCookie(prefs.home_country);
+    }
     if (prefs.page_size && VALID_PAGE_SIZES.includes(Number(prefs.page_size))) {
       const ps = Number(prefs.page_size);
       setPageSize(ps);
@@ -213,7 +239,7 @@ export default function App() {
         if (!active) return;
         setApiConnected(true);
         const [articlesRes, authRes, cfgRes, topicsRes] = await Promise.all([
-          api.getArticles({ page: initialRoute.page || 1, page_size: pageSize }),
+          api.getArticles({ page: initialRoute.page || 1, page_size: pageSize, wire_mode: wireMode }),
           api.authMe().catch(() => null),
           api.getConfig().catch(() => null),
           api.getTopics().catch(() => ({ results: [] })),
@@ -313,11 +339,29 @@ export default function App() {
 
   useEffect(() => {
     if (!apiConnected) return;
+    let active = true;
+    setBriefLoading(true);
+    api
+      .getDailyBrief(homeCountry ? { country: homeCountry } : undefined)
+      .then((res) => {
+        if (active) setDailyBrief(res);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setBriefLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [apiConnected, user, homeCountry, followedTopics, excludedTopics]);
+
+  useEffect(() => {
+    if (!apiConnected) return;
     if (
       selectedTopic === 'All' &&
       statusFilter === 'all' &&
       sortOrder === 'last_modified' &&
-      wireMode === 'all' &&
+      wireMode === 'multi' &&
       feedMode !== 'following' &&
       !dateFrom &&
       !dateTo &&
@@ -626,6 +670,15 @@ export default function App() {
         })
       : stories.filter((s) => s.bookmarked);
 
+  const handleHomeCountryChange = (nextHc) => {
+    const cleaned = (nextHc || '').toUpperCase();
+    setHomeCountry(cleaned);
+    writeHomeCountryCookie(cleaned);
+    if (apiConnected && user) {
+      api.updatePreferences({ home_country: cleaned }).catch(() => {});
+    }
+  };
+
   return (
     <div className="min-vh-100 d-flex flex-column">
       <NavbarBar
@@ -634,6 +687,7 @@ export default function App() {
           if (mode === 'ops') navigate(`/ops/${opsTab}`);
           else if (mode === 'profile') navigate('/profile');
           else if (mode === 'map') navigate('/map');
+          else if (mode === 'brief') navigate('/brief');
           else navigate('/');
         }}
         theme={theme}
@@ -654,7 +708,7 @@ export default function App() {
           setSearchQuery('');
           setStatusFilter('all');
           setFeedMode('all');
-          setWireMode('all');
+          setWireMode('multi');
           setServerPage(1);
           setSortOrder('last_modified');
           setTopicResults(null);
@@ -796,8 +850,40 @@ export default function App() {
               serverPage={serverPage}
               serverTotalCount={searchResults !== null ? 0 : serverTotalCount}
               onServerPageChange={searchResults !== null ? undefined : handleServerPageChange}
+              dailyBrief={dailyBrief}
+              homeCountry={homeCountry}
+              onHomeCountryChange={handleHomeCountryChange}
+              onOpenFullBrief={() => navigate('/brief')}
+              onSelectBriefArticle={(artId) => navigate(`/articles/${artId}`)}
             />
           )
+        ) : activeMode === 'brief' ? (
+          <DailyBriefPage
+            brief={dailyBrief}
+            loading={briefLoading}
+            isAdmin={Boolean(user?.is_staff)}
+            homeCountry={homeCountry}
+            onHomeCountryChange={handleHomeCountryChange}
+            onRefreshBrief={() => {
+              api
+                .refreshDailyBrief()
+                .then(() => {
+                  setAppError(null);
+                  setTimeout(() => {
+                    api.getDailyBrief().then(setDailyBrief).catch(() => {});
+                  }, 1500);
+                })
+                .catch((err) => setAppError(err.message || 'Failed to regenerate Daily Brief'));
+            }}
+            onSelectArticleId={(artId) => navigate(`/articles/${artId}`)}
+            onSelectTopic={(topic) => {
+              setSelectedTopic(topic);
+              setServerPage(1);
+              navigate('/');
+            }}
+            onSelectCountry={(code) => navigate(`/map?countries=${code}`)}
+            onBack={() => navigate('/')}
+          />
         ) : activeMode === 'profile' ? (
           <ProfilePage
             user={user}
@@ -830,6 +916,8 @@ export default function App() {
             onSortOrderChange={handleSortOrderChange}
             theme={theme}
             onToggleTheme={toggleTheme}
+            homeCountry={homeCountry}
+            onHomeCountryChange={handleHomeCountryChange}
             bookmarkedStories={bookmarkedStories}
             onSelectStory={(b) => navigate(`/articles/${b.id}`)}
             onToggleBookmark={handleToggleBookmark}

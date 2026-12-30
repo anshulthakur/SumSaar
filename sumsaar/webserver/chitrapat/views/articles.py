@@ -9,7 +9,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from chitrapat.geo import BY_ALPHA2, normalize_country_code, resolve_country_terms
-from chitrapat.models import ClusterEntity, RawArticle, SynthesizedArticle, UserProfile
+from chitrapat.models import ClusterEntity, DailyBrief, RawArticle, SynthesizedArticle, UserProfile
 from chitrapat.serializers import (
     RawArticleDetailSerializer,
     RawArticleListSerializer,
@@ -300,3 +300,42 @@ class CountryMapStatsView(APIView):
             )
         results.sort(key=lambda r: (-r['count'], r['name']))
         return Response({'results': results})
+
+
+class DailyBriefView(APIView):
+    """Return the bird's-eye Daily Brief blended with user geo & preferences."""
+
+    def get(self, request):
+        from sumsaar.brief import build_daily_brief_snapshot, personalize_brief_payload
+
+        date_str = (request.query_params.get('date') or '').strip()
+        brief = None
+        if date_str:
+            brief = DailyBrief.objects.filter(brief_date=date_str).order_by('-generated_at').first()
+        else:
+            brief = DailyBrief.objects.order_by('-brief_date', '-generated_at').first()
+
+        if brief is not None:
+            brief_data = {
+                'brief_date': brief.brief_date.isoformat(),
+                'edition': brief.edition,
+                'headline': brief.headline,
+                'overview_bullets': brief.overview_bullets or [],
+                'sections': brief.sections or [],
+                'top_countries': brief.top_countries or [],
+                'top_entities': brief.top_entities or [],
+                'generated_at': brief.generated_at.isoformat(),
+                'generation_ms': brief.generation_ms,
+            }
+        else:
+            brief_data = build_daily_brief_snapshot()
+
+        country_hint = (
+            request.query_params.get('country')
+            or request.COOKIES.get('sumsaar_home_country')
+            or ''
+        )
+        payload = personalize_brief_payload(
+            brief_data, user=request.user, country_hint=country_hint
+        )
+        return Response(payload)

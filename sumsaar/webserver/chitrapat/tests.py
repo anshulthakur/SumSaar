@@ -450,6 +450,28 @@ class PipelineAndSearchIntegrationTests(TestCase):
             self.assertFalse(passed)
             self.assertEqual(details['reason'], 'location_conflict')
 
+    def test_verify_event_match_allows_strong_rerank_with_low_ner_jaccard(self):
+        class _FakeReranker:
+            def rerank(self, _q, docs):
+                return [8.1 for _ in docs]
+
+        with (
+            patch(
+                'sumsaar.nlp.verifier.extract_entities',
+                side_effect=[
+                    [('faa', 'ORG')],
+                    [('the federal aviation administration', 'ORG')],
+                ],
+            ),
+            patch('sumsaar.nlp.verifier.get_reranker', return_value=_FakeReranker()),
+        ):
+            passed, details = verify_event_match(
+                'Two F-16 jets collide at Tucson airport',
+                'Two US F-16 fighter jets collide at Tucson International Airport',
+            )
+            self.assertTrue(passed)
+            self.assertGreaterEqual(details['rerank_score'], 1.0)
+
     def test_process_incoming_article_creates_and_merges(self):
         from sumsaar.runtime_config import invalidate_runtime_config_cache
 
@@ -1404,6 +1426,128 @@ class ExpandedCoverageTests(TestCase):
         self.assertEqual(res_map.status_code, status.HTTP_200_OK)
         in_row = next((r for r in res_map.data['results'] if r['code'] == 'IN'), None)
         self.assertIsNone(in_row)
+
+    def test_daily_brief_snapshot_personalization_and_endpoints(self):
+        from unittest.mock import patch
+        from sumsaar.brief import generate_and_save_daily_brief
+
+        c_global = StoryCluster.objects.create(title='Global Summit', status='developing')
+        SynthesizedArticle.objects.create(
+            cluster=c_global,
+            headline='Global AI Safety Accord Signed',
+            content='TL;DR: Major economies signed a binding safety pact.\n\nDetails follow.',
+            topics=['AI & Tech'],
+            countries=['US'],
+            sources=['https://a.example/1', 'https://b.example/2', 'https://c.example/3', 'https://d.example/4'],
+        )
+        c_india = StoryCluster.objects.create(title='India Grid', status='developing')
+        SynthesizedArticle.objects.create(
+            cluster=c_india,
+            headline='National Power Grid Expansion Cleared',
+            content='TL;DR: New interstate transmission lines approved.\n\nDetails.',
+            topics=['Infrastructure'],
+            countries=['IN'],
+            sources=['https://e.example/1', 'https://f.example/2'],
+        )
+        c_rejected = StoryCluster.objects.create(title='Lottery Spam', status='rejected')
+        SynthesizedArticle.objects.create(
+            cluster=c_rejected,
+            headline='Daily Lottery Numbers',
+            content='Lottery draw.',
+            topics=['Lottery'],
+            countries=['IN'],
+            sources=['https://g.example/1', 'https://h.example/2'],
+        )
+
+        brief = generate_and_save_daily_brief(use_llm=False)
+        self.assertEqual(brief.edition, 'rolling_24h')
+        self.assertTrue(
+            PipelineEvent.objects.filter(stage='daily_brief', outcome='ok').exists()
+        )
+        all_headlines = [it['headline'] for s in brief.sections for it in s['items']]
+        self.assertIn('Global AI Safety Accord Signed', all_headlines)
+        self.assertIn('National Power Grid Expansion Cleared', all_headlines)
+        self.assertNotIn('Daily Lottery Numbers', all_headlines)
+
+        # Guest with no cookie/IP header stays global (''), even if CF-IPCountry is present
+        res_guest_global = self.client.get('/api/brief/', HTTP_CF_IPCOUNTRY='US')
+        self.assertEqual(res_guest_global.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_guest_global.data['user_country'], '')
+
+        # Guest with sumsaar_home_country cookie gets regional boost
+        self.client.cookies['sumsaar_home_country'] = 'IN'
+        res_guest_cookie = self.client.get('/api/brief/')
+        self.assertEqual(res_guest_cookie.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_guest_cookie.data['user_country'], 'IN')
+        self.client.cookies.pop('sumsaar_home_country', None)
+
+        self.client.force_authenticate(user=self.reader)
+        res_pref = self.client.put('/api/preferences/', {'home_country': 'IN'}, format='json')
+        self.assertEqual(res_pref.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_pref.data['home_country'], 'IN')
+
+        res_brief = self.client.get('/api/brief/')
+        self.assertEqual(res_brief.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_brief.data['user_country'], 'IN')
+        highlights = {h['headline']: h for h in res_brief.data['personalized_highlights']}
+        self.assertIn('Global AI Safety Accord Signed', highlights)
+        self.assertIn('National Power Grid Expansion Cleared', highlights)
+        self.assertIn('Regional (IN)', highlights['National Power Grid Expansion Cleared']['relevance_reasons'])
+
+        res_forbidden = self.client.post('/api/brief/refresh/')
+        self.assertEqual(res_forbidden.status_code, status.HTTP_403_FORBIDDEN)
+
+        self.client.force_authenticate(user=self.staff)
+        with patch('chitrapat.tasks.generate_daily_brief_task.delay') as mock_delay:
+            res_refresh = self.client.post('/api/brief/refresh/')
+        self.assertEqual(res_refresh.status_code, status.HTTP_200_OK)
+        mock_delay.assert_called_once()
+
+    def test_inaccuracy_flag_submission_and_ops_resolution(self):
+        # Guest and authenticated users can flag summary sections or timeline items
+        self.client.force_authenticate(user=None)
+        res_guest = self.client.post(
+            f'/api/articles/{self.article.id}/flag/',
+            {
+                'target_type': 'summary',
+                'target_index': 0,
+                'target_excerpt': 'Rate was 5.0%.',
+                'reason': 'Actually 5.25%',
+            },
+            format='json',
+        )
+        self.assertEqual(res_guest.status_code, status.HTTP_201_CREATED)
+        flag_id = res_guest.data['id']
+
+        self.client.force_authenticate(user=self.reader)
+        res_reader = self.client.post(
+            f'/api/articles/{self.article.id}/flag/',
+            {
+                'target_type': 'timeline',
+                'target_index': 1,
+                'target_excerpt': 'RBI met on Monday',
+                'reason': 'Wrong date',
+            },
+            format='json',
+        )
+        self.assertEqual(res_reader.status_code, status.HTTP_201_CREATED)
+
+        # Non-staff cannot resolve flags
+        res_forbid = self.client.post(f'/api/flags/{flag_id}/resolved/')
+        self.assertEqual(res_forbid.status_code, status.HTTP_403_FORBIDDEN)
+
+        # Staff sees open flags in feedback analytics and can resolve them
+        self.client.force_authenticate(user=self.staff)
+        res_fb = self.client.get('/api/analytics/feedback/?timeframe=7d')
+        self.assertEqual(res_fb.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(res_fb.data['flags']), 2)
+
+        res_res = self.client.post(f'/api/flags/{flag_id}/resolved/')
+        self.assertEqual(res_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_res.data['status'], 'resolved')
+
+        res_fb_after = self.client.get('/api/analytics/feedback/?timeframe=7d')
+        self.assertEqual(len(res_fb_after.data['flags']), 1)
 
     def test_compliance_narada_bot_robots_and_noai(self):
         from sumsaar.ingestion.compliance import (

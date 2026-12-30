@@ -14,6 +14,7 @@ import OpsOverviewTab from '../components/ops/OpsOverviewTab';
 import OpsConfigTab from '../components/ops/OpsConfigTab';
 import OpsAnalyticsTab from '../components/ops/OpsAnalyticsTab';
 import CompliancePage from '../components/CompliancePage';
+import DailyBriefPage from '../components/DailyBriefPage';
 import SiteFooter from '../components/SiteFooter';
 import WorldMapExplorer from '../components/WorldMapExplorer';
 import { parseRoute } from '../App';
@@ -1558,5 +1559,122 @@ describe('Section J Expanded Frontend Coverage', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Rescue' }));
     expect(onRescueRawArticle).toHaveBeenCalledWith(412);
+  });
+
+  it('renders DailyBriefPage with zoom-in actions and /brief route parsing', () => {
+    expect(parseRoute('/brief').mode).toBe('brief');
+    const onSelectArticleId = vi.fn();
+    const onSelectTopic = vi.fn();
+    const onSelectCountry = vi.fn();
+    const onHomeCountryChange = vi.fn();
+
+    render(
+      <DailyBriefPage
+        brief={{
+          headline: 'Daily Brief — Dec 30, 2026',
+          user_country: 'IN',
+          overview_bullets: [{ text: 'Global AI safety accord signed.', cluster_ids: [10] }],
+          personalized_highlights: [
+            {
+              article_id: 100,
+              cluster_id: 10,
+              headline: 'Global AI Safety Accord Signed',
+              tldr: 'Major economies signed a binding pact.',
+              sources_count: 4,
+              relevance_reasons: ['Global Impact'],
+            },
+          ],
+          top_countries: [{ code: 'IN', name: 'India', count: 2 }],
+          top_entities: [{ entity: 'ai', entity_type: 'ORG', count: 2 }],
+          sections: [
+            {
+              topic: 'AI & Tech',
+              items: [
+                {
+                  article_id: 100,
+                  cluster_id: 10,
+                  headline: 'Global AI Safety Accord Signed',
+                  tldr: 'Major economies signed a binding pact.',
+                  sources_count: 4,
+                },
+              ],
+            },
+          ],
+        }}
+        onSelectArticleId={onSelectArticleId}
+        onSelectTopic={onSelectTopic}
+        onSelectCountry={onSelectCountry}
+        homeCountry="IN"
+        onHomeCountryChange={onHomeCountryChange}
+        onBack={vi.fn()}
+      />
+    );
+
+    fireEvent.change(screen.getByLabelText('Brief Region'), { target: { value: 'GB' } });
+    expect(onHomeCountryChange).toHaveBeenCalledWith('GB');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Zoom #10' }));
+    expect(onSelectArticleId).toHaveBeenCalledWith(100);
+
+    fireEvent.click(screen.getByRole('button', { name: /India \(2\)/ }));
+    expect(onSelectCountry).toHaveBeenCalledWith('IN');
+
+    fireEvent.click(screen.getByRole('button', { name: /Filter Feed/ }));
+    expect(onSelectTopic).toHaveBeenCalledWith('AI & Tech');
+  });
+
+  it('scrolls to source ref on citation click and submits inaccuracy flags in ArticleDetail', async () => {
+    vi.useFakeTimers();
+    const scrollSpy = vi.fn();
+    const origGetById = document.getElementById.bind(document);
+    const getByIdSpy = vi.spyOn(document, 'getElementById').mockImplementation((id) => {
+      if (id === 'source-ref-1') return { scrollIntoView: scrollSpy };
+      return origGetById(id);
+    });
+    const onFlagInaccuracy = vi.fn().mockResolvedValue({});
+
+    render(
+      <ArticleDetail
+        story={{
+          id: 55,
+          cluster_id: 55,
+          headline: 'Citation & Flag Story',
+          summary: 'Rates rose [1].',
+          paragraphs: ['Rates rose [1].'],
+          status: 'developing',
+          topics: ['Economy'],
+          sources: [
+            { id: 1, outlet: 'WireOne', title: 'Rate Hike', url: 'https://wire.example/1', published_at: '2026-12-30' },
+          ],
+          facts_timeline: [
+            { entity: 'Central Bank', value: 'Raised rates', timestamp: '2026-12-30', source: 'https://wire.example/1' },
+          ],
+          timelines: [],
+          entities: [],
+          related: [],
+        }}
+        onBack={vi.fn()}
+        onToggleLike={vi.fn()}
+        onToggleBookmark={vi.fn()}
+        onSelectStory={vi.fn()}
+        onFlagInaccuracy={onFlagInaccuracy}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '[1]' }));
+    vi.advanceTimersByTime(80);
+    expect(scrollSpy).toHaveBeenCalledWith({ behavior: 'smooth', block: 'center' });
+    getByIdSpy.mockRestore();
+    vi.useRealTimers();
+
+    fireEvent.click(screen.getByLabelText('Flag summary section 1 as inaccurate'));
+    fireEvent.change(screen.getByPlaceholderText(/Wrong date/i), { target: { value: 'Wrong number' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Submit Flag' }));
+    expect(onFlagInaccuracy).toHaveBeenCalledWith(55, {
+      target_type: 'summary',
+      target_index: 0,
+      target_excerpt: 'Rates rose [1].',
+      reason: 'Wrong number',
+    });
   });
 });

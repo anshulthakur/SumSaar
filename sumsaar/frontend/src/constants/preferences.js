@@ -7,3 +7,17 @@ export const ARTICLE_SORT_OPTIONS = [
   { value: 'oldest', label: 'Oldest First' },
   { value: 'sources', label: 'Most Sources' },
 ];
+
+export const REGION_OPTIONS = [
+  { value: '', label: 'Global (No Region)' },
+  { value: 'IN', label: 'India (IN)' },
+  { value: 'US', label: 'United States (US)' },
+  { value: 'GB', label: 'United Kingdom (GB)' },
+  { value: 'CA', label: 'Canada (CA)' },
+  { value: 'AU', label: 'Australia (AU)' },
+  { value: 'DE', label: 'Germany (DE)' },
+  { value: 'FR', label: 'France (FR)' },
+  { value: 'JP', label: 'Japan (JP)' },
+  { value: 'SG', label: 'Singapore (SG)' },
+  { value: 'AE', label: 'UAE (AE)' },
+];

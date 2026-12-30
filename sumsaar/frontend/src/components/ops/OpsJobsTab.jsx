@@ -16,6 +16,7 @@ function formatEventAction(ev) {
   if (stage === 'extract_facts') return 'LLM · Extract Facts';
   if (stage === 'reconcile') return 'LLM · Reconcile';
   if (stage === 'tldr') return 'LLM · TL;DR';
+  if (stage === 'daily_brief') return 'LLM · Daily Brief';
   if (stage === 'dedup') return 'Dedup / Noise Gate';
   return stage ? stage.charAt(0).toUpperCase() + stage.slice(1) : '—';
 }
@@ -126,6 +127,7 @@ export default function OpsJobsTab({
                 <option value="extract_facts">Extract Facts</option>
                 <option value="reconcile">Reconcile Timeline</option>
                 <option value="tldr">TL;DR</option>
+                <option value="daily_brief">Daily Brief</option>
                 <option value="fetch">Fetch</option>
                 <option value="extract">Extract</option>
                 <option value="cluster">Cluster</option>
