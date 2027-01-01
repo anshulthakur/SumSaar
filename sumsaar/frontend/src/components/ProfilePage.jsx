@@ -8,8 +8,10 @@ export default function ProfilePage({
   apiConnected,
   followedTopics,
   excludedTopics,
+  suggestedMutedTopics = [],
   onToggleFollowTopic,
   onToggleExcludeTopic,
+  onDismissSuggestedMute,
   pageSize,
   onPageSizeChange,
   sortOrder,
@@ -214,6 +216,49 @@ export default function ProfilePage({
                       <i className="bi bi-x ms-1" />
                     </Button>
                   ))}
+                </div>
+              )}
+
+              {suggestedMutedTopics.length > 0 && (
+                <div className="mt-3 pt-2 border-top" style={{ borderColor: 'var(--panel-border)' }}>
+                  <div className="small sumsaar-muted mb-2">
+                    Suggested from your downvotes (confirm to mute, or dismiss to rectify):
+                  </div>
+                  <div className="d-flex flex-wrap gap-2">
+                    {suggestedMutedTopics.map((item) => {
+                      const topicName = typeof item === 'string' ? item : item.topic;
+                      return (
+                        <div
+                          key={topicName}
+                          className="d-inline-flex align-items-center gap-1 rounded-pill px-2 py-1 border"
+                          style={{ borderColor: 'var(--panel-border)' }}
+                        >
+                          <Button
+                            size="sm"
+                            variant="link"
+                            className="p-0 text-decoration-none small"
+                            onClick={() => onToggleExcludeTopic(topicName)}
+                            title={`Mute ${topicName}`}
+                          >
+                            <i className="bi bi-eye-slash me-1" />
+                            {topicName}
+                          </Button>
+                          {onDismissSuggestedMute && (
+                            <Button
+                              size="sm"
+                              variant="link"
+                              className="p-0 sumsaar-muted text-decoration-none"
+                              onClick={() => onDismissSuggestedMute(topicName)}
+                              aria-label={`Dismiss ${topicName}`}
+                              title={`Remove ${topicName} from disliked suggestions`}
+                            >
+                              <i className="bi bi-x-lg" style={{ fontSize: '0.7rem' }} />
+                            </Button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
             </Card.Body>

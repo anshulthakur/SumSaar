@@ -252,8 +252,42 @@ def ingest_source(source: DataSource, max_entries: int = 25) -> int:
             )
             resp.raise_for_status()
             feed_obj = feedparser.parse(resp.content)
-        except requests.RequestException:
-            feed_obj = feedparser.parse(source.url)
+        except requests.HTTPError as exc:
+            status_code = exc.response.status_code if exc.response is not None else 0
+            reason = exc.response.reason if exc.response is not None else str(exc)
+            PipelineEvent.objects.create(
+                feed_id=source.id,
+                source_type=source.source_type,
+                stage='fetch',
+                outcome='error',
+                error_code=f'http_{status_code}' if status_code else 'http_error',
+                duration_ms=int((time.monotonic() - start) * 1000),
+                detail=f'HTTP {status_code} {reason} fetching {source.url}'.strip(),
+            )
+            return 0
+        except requests.RequestException as exc:
+            PipelineEvent.objects.create(
+                feed_id=source.id,
+                source_type=source.source_type,
+                stage='fetch',
+                outcome='error',
+                error_code='fetch_error',
+                duration_ms=int((time.monotonic() - start) * 1000),
+                detail=f'{type(exc).__name__}: {exc}',
+            )
+            return 0
+        feed_status = int(getattr(feed_obj, 'status', 200) or 200)
+        if feed_status >= 400 and not feed_obj.entries:
+            PipelineEvent.objects.create(
+                feed_id=source.id,
+                source_type=source.source_type,
+                stage='fetch',
+                outcome='error',
+                error_code=f'http_{feed_status}',
+                duration_ms=int((time.monotonic() - start) * 1000),
+                detail=f'HTTP {feed_status} fetching {source.url}',
+            )
+            return 0
         if getattr(feed_obj, 'bozo', False) and not feed_obj.entries:
             PipelineEvent.objects.create(
                 feed_id=source.id,

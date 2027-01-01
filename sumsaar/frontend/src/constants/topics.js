@@ -17,6 +17,10 @@ export const THEMATIC_TOPIC_TERMS = {
     'Economy', 'Economic', 'Finance', 'Financial', 'Markets', 'Inflation',
     'GDP', 'Trade', 'Central Bank', 'Banking', 'Tariff', 'Tariffs', 'Stock',
   ],
+  'stock market': [
+    'Stock Market', 'Stocks', 'Equities', 'Sensex', 'Nifty', 'NSE', 'BSE',
+    'IPO', 'Wall Street', 'Nasdaq', 'S&P', 'Market', 'Shares',
+  ],
   infrastructure: [
     'Infrastructure', 'Energy', 'Power', 'Grid', 'Railway', 'Railways',
     'Metro', 'Highway', 'Port', 'Airport', 'Telecom', 'Solar', 'Construction',

@@ -210,7 +210,7 @@ def _ensure_tldr(
                 outcome='error',
                 duration_ms=int((time.monotonic() - t0) * 1000),
                 error_code=type(exc).__name__,
-                detail=str(exc),
+                detail=f'RawArticle #{raw_article_id}: {exc}',
             )
     return ''
 
@@ -677,7 +677,7 @@ def process_incoming_article(raw_article_id: int, bypass_noise_gate: bool = Fals
             outcome='error',
             duration_ms=int((time.monotonic() - start) * 1000),
             error_code=type(exc).__name__,
-            detail=str(exc),
+            detail=f'RawArticle #{raw_article_id}: {exc}',
         )
         raise
     finally:

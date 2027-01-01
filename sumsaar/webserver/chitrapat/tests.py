@@ -105,6 +105,24 @@ class LLMClientTests(TestCase):
         with self.assertRaises(RuntimeError):
             client.generate('test prompt', schema_model=LLMArticle)
 
+    def test_llm_generate_accumulates_streaming_chunks(self):
+        from types import SimpleNamespace
+
+        client = LLM(base_url='http://localhost:8080/v1', api_key='test-key', model='qwen3.5:4b')
+        client.client = MagicMock()
+        chunks = [
+            SimpleNamespace(choices=[SimpleNamespace(finish_reason=None, delta=SimpleNamespace(content='{"tldr": ', refusal=None))]),
+            SimpleNamespace(choices=[SimpleNamespace(finish_reason='stop', delta=SimpleNamespace(content='"Streamed OK."}', refusal=None))]),
+        ]
+        client.client.chat.completions.create.return_value = iter(chunks)
+
+        from sumsaar.llm import TldrOutput
+
+        out = client.generate('test prompt', schema_model=TldrOutput)
+        self.assertEqual(out.tldr, 'Streamed OK.')
+        _, call_kwargs = client.client.chat.completions.create.call_args
+        self.assertTrue(call_kwargs['stream'])
+
 
 class APIEndpointTests(TestCase):
     def setUp(self):
@@ -235,10 +253,11 @@ class APIEndpointTests(TestCase):
             res_pipe.data['hardware_and_models']['llm']['compute_mode'], 'cpu_or_remote'
         )
 
-        with patch('chitrapat.views.operations.fetch_articles_task.delay') as mock_delay:
+        with patch('chitrapat.views.operations.fetch_articles_task.apply_async') as mock_apply:
             res_fetch = self.client.post('/api/fetch-articles/')
             self.assertEqual(res_fetch.status_code, status.HTTP_202_ACCEPTED)
-            mock_delay.assert_called_once()
+            mock_apply.assert_called_once()
+            self.assertEqual(mock_apply.call_args.kwargs['priority'], 0)
 
     def test_hybrid_search_endpoint(self):
         with patch(
@@ -472,6 +491,32 @@ class PipelineAndSearchIntegrationTests(TestCase):
             self.assertTrue(passed)
             self.assertGreaterEqual(details['rerank_score'], 1.0)
 
+    def test_ingest_source_rss_http_error_logs_status_instead_of_mismatched_tag(self):
+        import requests as req_lib
+
+        src = DataSource.objects.create(
+            name='Blocked RSS',
+            source_type='rss',
+            url='https://blocked.example.com/feed',
+            rate_limit_rpm=60,
+        )
+        fake_resp = MagicMock()
+        fake_resp.status_code = 403
+        fake_resp.reason = 'Forbidden'
+        http_err = req_lib.HTTPError('403 Forbidden', response=fake_resp)
+        fake_resp.raise_for_status.side_effect = http_err
+
+        with (
+            patch('sumsaar.rss.is_url_allowed_by_robots', return_value=True),
+            patch('sumsaar.rss.requests.get', return_value=fake_resp),
+        ):
+            ingested = ingest_source(src)
+
+        self.assertEqual(ingested, 0)
+        ev = PipelineEvent.objects.filter(feed_id=src.id, stage='fetch', outcome='error').latest('id')
+        self.assertEqual(ev.error_code, 'http_403')
+        self.assertIn('HTTP 403 Forbidden', ev.detail)
+
     def test_process_incoming_article_creates_and_merges(self):
         from sumsaar.runtime_config import invalidate_runtime_config_cache
 
@@ -600,8 +645,10 @@ class PipelineAndSearchIntegrationTests(TestCase):
         limiter_ok = MagicMock()
         limiter_ok.acquire.return_value = True
 
+        fake_resp = MagicMock(content=b'<rss/>', status_code=200)
         with (
             patch('sumsaar.rss.get_rate_limiter', return_value=limiter_ok),
+            patch('sumsaar.rss.requests.get', return_value=fake_resp),
             patch('sumsaar.rss.feedparser.parse', return_value=fake_feed),
             patch('sumsaar.rss.current_app.send_task') as mock_send,
         ):
@@ -1377,11 +1424,13 @@ class ExpandedCoverageTests(TestCase):
         res_ov = self.client.get('/api/pipeline/')
         self.assertEqual(res_ov.status_code, status.HTTP_200_OK)
         self.assertEqual(res_ov.data['noise_filtered_24h'], 1)
-        with patch('chitrapat.tasks.process_item_task.delay') as mock_delay:
+        with patch('chitrapat.tasks.process_item_task.apply_async') as mock_apply:
             res_reprocess = self.client.post(f'/api/raw-articles/{noisy_raw.id}/reprocess/')
         self.assertEqual(res_reprocess.status_code, status.HTTP_200_OK)
         self.assertTrue(res_reprocess.data['bypass_noise_gate'])
-        mock_delay.assert_called_once_with(noisy_raw.id, bypass_noise_gate=True)
+        mock_apply.assert_called_once_with(
+            args=(noisy_raw.id,), kwargs={'bypass_noise_gate': True}, priority=0
+        )
 
         RuntimeConfig.objects.update_or_create(key='ENABLE_NOISE_GATE', defaults={'value': False})
         invalidate_runtime_config_cache()
@@ -1498,10 +1547,10 @@ class ExpandedCoverageTests(TestCase):
         self.assertEqual(res_forbidden.status_code, status.HTTP_403_FORBIDDEN)
 
         self.client.force_authenticate(user=self.staff)
-        with patch('chitrapat.tasks.generate_daily_brief_task.delay') as mock_delay:
+        with patch('chitrapat.tasks.generate_daily_brief_task.apply_async') as mock_apply:
             res_refresh = self.client.post('/api/brief/refresh/')
         self.assertEqual(res_refresh.status_code, status.HTTP_200_OK)
-        mock_delay.assert_called_once()
+        mock_apply.assert_called_once_with(args=(), kwargs={}, priority=0)
 
     def test_inaccuracy_flag_submission_and_ops_resolution(self):
         # Guest and authenticated users can flag summary sections or timeline items
@@ -1548,6 +1597,114 @@ class ExpandedCoverageTests(TestCase):
 
         res_fb_after = self.client.get('/api/analytics/feedback/?timeframe=7d')
         self.assertEqual(len(res_fb_after.data['flags']), 1)
+
+    def test_pipeline_event_outcome_filter_and_single_batch_retry(self):
+        from unittest.mock import patch
+
+        r1 = RawArticle.objects.create(
+            url='https://retry.example/1',
+            source_type='rss',
+            source_data={'title': 'Retry 1', 'content': 'Body 1'},
+        )
+        r2 = RawArticle.objects.create(
+            url='https://retry.example/2',
+            source_type='rss',
+            source_data={'title': 'Retry 2', 'content': 'Body 2'},
+        )
+        ev1 = PipelineEvent.objects.create(
+            stage='llm',
+            outcome='error',
+            error_code='InternalServerError',
+            detail=f'RawArticle #{r1.id}: Error code: 502',
+        )
+        ev2 = PipelineEvent.objects.create(
+            stage='llm',
+            outcome='error',
+            error_code='InternalServerError',
+            detail=f'RawArticle #{r2.id}: Error code: 502',
+        )
+        PipelineEvent.objects.create(
+            stage='llm',
+            outcome='ok',
+            detail=f'RawArticle #{r1.id}: ok',
+        )
+
+        self.client.force_authenticate(user=self.staff)
+        res_err = self.client.get('/api/events/?outcome=error')
+        self.assertEqual(res_err.status_code, status.HTTP_200_OK)
+        self.assertEqual({row['id'] for row in res_err.data['results']}, {ev1.id, ev2.id})
+
+        with patch('chitrapat.tasks.process_item_task.apply_async') as mock_apply:
+            res_retry = self.client.post(
+                '/api/events/retry/',
+                {'event_ids': [ev1.id, ev2.id]},
+                format='json',
+            )
+        self.assertEqual(res_retry.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_retry.data['queued'], 2)
+        self.assertEqual(res_retry.data['priority'], 'immediate')
+        self.assertEqual(mock_apply.call_count, 2)
+        self.assertEqual(mock_apply.call_args.kwargs['priority'], 0)
+
+        with patch('chitrapat.tasks.process_item_task.apply_async') as mock_apply_normal:
+            res_normal = self.client.post(
+                '/api/events/retry/',
+                {'event_ids': [ev1.id], 'priority': 'normal'},
+                format='json',
+            )
+        self.assertEqual(res_normal.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_normal.data['priority'], 'normal')
+        self.assertEqual(mock_apply_normal.call_args.kwargs['priority'], 9)
+
+    def test_downvote_without_prior_likes_does_not_seed_negative_interest_vector(self):
+        UserProfile.objects.filter(user=self.reader).delete()
+        ArticleVector.objects.update_or_create(
+            article=self.article,
+            defaults={'embedding_model': 'BAAI/bge-small-en-v1.5', 'embedding': [0.1] * 384},
+        )
+        self.client.force_authenticate(user=self.reader)
+        res = self.client.post(
+            f'/api/articles/{self.article.id}/interact/', {'interaction_type': 'downvote'}, format='json'
+        )
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        prof = UserProfile.objects.get(user=self.reader)
+        self.assertIsNone(prof.interest_vector)
+
+    def test_suggested_muted_topics_inference_and_rectification(self):
+        c1 = StoryCluster.objects.create(title='Lottery 1', status='developing')
+        a1 = SynthesizedArticle.objects.create(
+            cluster=c1, headline='Lottery Draw 1', content='Numbers.', topics=['Kerala', 'Lottery'], sources=[]
+        )
+        c2 = StoryCluster.objects.create(title='Lottery 2', status='developing')
+        a2 = SynthesizedArticle.objects.create(
+            cluster=c2, headline='Lottery Draw 2', content='Numbers.', topics=['Kerala', 'Lottery'], sources=[]
+        )
+        c3 = StoryCluster.objects.create(title='Kerala Bridge', status='developing')
+        a3 = SynthesizedArticle.objects.create(
+            cluster=c3, headline='Kerala Bridge Opens', content='Infra.', topics=['Kerala'], sources=[]
+        )
+
+        self.client.force_authenticate(user=self.reader)
+        self.client.post(f'/api/articles/{a1.id}/interact/', {'interaction_type': 'downvote'}, format='json')
+        self.client.post(f'/api/articles/{a2.id}/interact/', {'interaction_type': 'downvote'}, format='json')
+        self.client.post(f'/api/articles/{a3.id}/interact/', {'interaction_type': 'like'}, format='json')
+
+        res_prefs = self.client.get('/api/preferences/')
+        self.assertEqual(res_prefs.status_code, status.HTTP_200_OK)
+        suggested_names = [s['topic'] for s in res_prefs.data['suggested_muted_topics']]
+        self.assertIn('Lottery', suggested_names)
+        self.assertNotIn('Kerala', suggested_names)
+
+        # User rectifies / dismisses Lottery from disliked suggestions
+        res_dismiss = self.client.put(
+            '/api/preferences/',
+            {'ui_preferences': {'dismissed_muted_topics': ['Lottery']}},
+            format='json',
+        )
+        self.assertEqual(res_dismiss.status_code, status.HTTP_200_OK)
+        self.assertNotIn(
+            'Lottery', [s['topic'] for s in res_dismiss.data['suggested_muted_topics']]
+        )
 
     def test_compliance_narada_bot_robots_and_noai(self):
         from sumsaar.ingestion.compliance import (

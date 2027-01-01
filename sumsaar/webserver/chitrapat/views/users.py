@@ -5,7 +5,7 @@ from django.db import transaction
 from django.middleware.csrf import get_token
 from django.shortcuts import get_object_or_404
 import numpy as np
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from rest_framework import permissions, status
 from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
@@ -31,6 +31,70 @@ class UIPreferencesSchema(BaseModel):
     default_sort: Literal['last_modified', 'newest', 'oldest', 'sources'] = 'last_modified'
     theme: Literal['light', 'dark'] = 'light'
     topic_rank_mode: Literal['hot', 'top', 'latest'] = 'hot'
+    dismissed_muted_topics: list[str] = Field(default_factory=list)
+
+
+def _infer_disliked_topics(profile: UserProfile, ui: dict) -> list[dict]:
+    """Infer specific disliked topics from user downvotes, filtering broad/liked/dismissed tags."""
+    interactions = list(
+        UserInteraction.objects.filter(
+            user=profile.user,
+            interaction_type__in=['downvote', 'like', 'bookmark', 'follow'],
+        )
+        .select_related('article')
+        .values_list('interaction_type', 'article__topics')
+    )
+    if not interactions:
+        return []
+
+    down_counts: dict[str, int] = {}
+    pos_counts: dict[str, int] = {}
+    for itype, topics in interactions:
+        for raw_t in topics or []:
+            t = str(raw_t).strip()
+            if not t:
+                continue
+            if itype == 'downvote':
+                down_counts[t] = down_counts.get(t, 0) + 1
+            else:
+                pos_counts[t] = pos_counts.get(t, 0) + 1
+
+    if not down_counts:
+        return []
+
+    ignore = {
+        *(str(t).strip().lower() for t in (profile.followed_topics or [])),
+        *(str(t).strip().lower() for t in (profile.excluded_topics or [])),
+        *(str(t).strip().lower() for t in (ui.get('dismissed_muted_topics') or [])),
+    }
+
+    corpus_counts: dict[str, int] = {}
+    for topics in (
+        SynthesizedArticle.objects.exclude(cluster__status__in=['merged', 'rejected'])
+        .order_by('-updated_at')
+        .values_list('topics', flat=True)[:500]
+    ):
+        for raw_t in topics or []:
+            t = str(raw_t).strip()
+            if t:
+                corpus_counts[t] = corpus_counts.get(t, 0) + 1
+
+    suggestions = []
+    for topic, d_cnt in down_counts.items():
+        if topic.lower() in ignore:
+            continue
+        p_cnt = pos_counts.get(topic, 0)
+        if p_cnt > 0:
+            continue
+        c_cnt = corpus_counts.get(topic, d_cnt)
+        # Require repeated downvotes (>= 2) or a niche topic (corpus_count <= 10)
+        if d_cnt < 2 and c_cnt > 10:
+            continue
+        specificity = round(d_cnt / (c_cnt + 2.0), 3)
+        suggestions.append({'topic': topic, 'downvotes': d_cnt, 'score': specificity})
+
+    suggestions.sort(key=lambda r: (-r['score'], -r['downvotes'], r['topic']))
+    return suggestions[:8]
 
 
 def _serialize_preferences(profile: UserProfile) -> dict:
@@ -41,6 +105,7 @@ def _serialize_preferences(profile: UserProfile) -> dict:
     return {
         'followed_topics': profile.followed_topics,
         'excluded_topics': profile.excluded_topics,
+        'suggested_muted_topics': _infer_disliked_topics(profile, ui),
         'home_country': profile.home_country or '',
         'ui_preferences': ui,
         'page_size': ui['page_size'],
@@ -180,11 +245,15 @@ def _update_interest_vector(user, article: SynthesizedArticle, weight: float) ->
     alpha = min(0.20, abs(float(weight)))
     sign = 1.0 if weight >= 0 else -1.0
     profile, _ = UserProfile.objects.get_or_create(user=user)
-    if profile.interest_vector is not None:
+    if profile.interest_vector is None:
+        if weight <= 0:
+            # Never seed a standalone negated unit vector (anisotropic embeddings
+            # would put it ~1.60 cosine distance from all news articles).
+            return
+        updated = alpha * art_vec
+    else:
         cur = np.array(profile.interest_vector, dtype=np.float32)
         updated = ((1.0 - alpha) * cur) + (alpha * sign * art_vec)
-    else:
-        updated = alpha * sign * art_vec
     norm = float(np.linalg.norm(updated))
     if norm > 1e-6:
         updated = updated / norm

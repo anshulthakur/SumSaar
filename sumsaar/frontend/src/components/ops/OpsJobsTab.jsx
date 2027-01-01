@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { Badge, Button, Card, Col, Form, Table } from 'react-bootstrap';
 import { formatDuration, formatFullTimestamp, formatRelativeTime } from '../../utils/formatters';
 import { ListFilterBar, ListPaginationBar } from '../ListToolbar';
@@ -83,7 +84,11 @@ export default function OpsJobsTab({
   onOpenCluster,
   onInspectRawArticle,
   onRescueRawArticle,
+  onRetryEvents,
+  setConfirmAction,
 }) {
+  const [selectedIds, setSelectedIds] = useState([]);
+  const [queuePriority, setQueuePriority] = useState('immediate');
   const rows = (liveEvents || []).map((ev) => ({
     id: ev.id,
     feed_id: ev.feed_id || '—',
@@ -94,7 +99,29 @@ export default function OpsJobsTab({
     created_iso: formatFullTimestamp(ev.created_at),
     error_code: ev.error_code || '',
     detail: ev.detail || ev.error_code || '—',
+    rawId: (() => {
+      const m = String(ev.detail || '').match(/RawArticle #(\d+)/);
+      return m ? Number(m[1]) : null;
+    })(),
   }));
+
+  const retryableVisibleIds = rows.filter((r) => r.rawId !== null).map((r) => r.id);
+  const allVisibleSelected =
+    retryableVisibleIds.length > 0 && retryableVisibleIds.every((id) => selectedIds.includes(id));
+
+  const toggleSelect = (id) => {
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  };
+
+  const toggleSelectAll = () => {
+    if (allVisibleSelected) {
+      setSelectedIds((prev) => prev.filter((id) => !retryableVisibleIds.includes(id)));
+    } else {
+      setSelectedIds((prev) => Array.from(new Set([...prev, ...retryableVisibleIds])));
+    }
+  };
 
   const noiseAuditActive = eventsQuery.q === 'noise_filtered';
 
@@ -133,6 +160,19 @@ export default function OpsJobsTab({
                 <option value="cluster">Cluster</option>
                 <option value="archive">Archive</option>
               </Form.Select>
+              <Form.Select
+                size="sm"
+                className="sumsaar-input"
+                style={{ width: 'auto' }}
+                value={eventsQuery.outcome || 'all'}
+                onChange={(e) => setEventsQuery((p) => ({ ...p, outcome: e.target.value, page: 1 }))}
+                aria-label="Filter by outcome"
+              >
+                <option value="all">All Outcomes</option>
+                <option value="error">Failed (Error)</option>
+                <option value="dropped">Dropped</option>
+                <option value="ok">Completed</option>
+              </Form.Select>
               <Button
                 size="sm"
                 variant={noiseAuditActive ? 'warning' : 'outline-secondary'}
@@ -148,12 +188,73 @@ export default function OpsJobsTab({
               >
                 Noise Gate Drops
               </Button>
+              <Form.Select
+                size="sm"
+                className="sumsaar-input"
+                style={{ width: 'auto' }}
+                value={queuePriority}
+                onChange={(e) => setQueuePriority(e.target.value)}
+                aria-label="Queue priority"
+                title="Choose Immediate (front of queue) or Normal (shared background queue)"
+              >
+                <option value="immediate">Queue: Immediate</option>
+                <option value="normal">Queue: Normal</option>
+              </Form.Select>
+              {onRetryEvents && selectedIds.length > 0 && (
+                <Button
+                  size="sm"
+                  variant="primary"
+                  onClick={() => {
+                    onRetryEvents({ event_ids: selectedIds, priority: queuePriority });
+                    setSelectedIds([]);
+                  }}
+                >
+                  Retry Selected ({selectedIds.length})
+                </Button>
+              )}
+              {onRetryEvents && (
+                <Button
+                  size="sm"
+                  variant="outline-warning"
+                  onClick={() => {
+                    const run = (priority = queuePriority) =>
+                      onRetryEvents({ mode: 'unsynthesized_48h', priority });
+                    if (setConfirmAction) {
+                      setConfirmAction({
+                        title: 'Retry Unsynthesized Articles (48h)',
+                        message:
+                          'Re-queue all unsynthesized non-dropped RawArticles from the last 48 hours onto the llm queue?',
+                        variant: 'warning',
+                        confirmLabel: 'Queue Retries',
+                        showPriorityToggle: true,
+                        defaultPriority: 'normal',
+                        onConfirm: run,
+                      });
+                    } else {
+                      run(queuePriority);
+                    }
+                  }}
+                >
+                  Retry Unsynthesized (48h)
+                </Button>
+              )}
             </Col>
           }
         />
         <Table responsive hover className="align-middle mb-0">
           <thead>
             <tr>
+              {onRetryEvents && (
+                <th style={{ width: '28px' }}>
+                  <Form.Check
+                    type="checkbox"
+                    aria-label="Select all retryable events"
+                    checked={allVisibleSelected}
+                    disabled={retryableVisibleIds.length === 0}
+                    onChange={toggleSelectAll}
+                  />
+                </th>
+              )}
               <th>Event</th>
               <th>Timestamp</th>
               <th>Action</th>
@@ -165,6 +266,17 @@ export default function OpsJobsTab({
           <tbody>
             {rows.map((job) => (
               <tr key={job.id}>
+                {onRetryEvents && (
+                  <td>
+                    <Form.Check
+                      type="checkbox"
+                      aria-label={`Select event ${job.id}`}
+                      checked={selectedIds.includes(job.id)}
+                      disabled={job.rawId === null}
+                      onChange={() => toggleSelect(job.id)}
+                    />
+                  </td>
+                )}
                 <td className="small font-monospace">
                   #{job.id} · feed:{job.feed_id}
                 </td>
@@ -193,21 +305,34 @@ export default function OpsJobsTab({
                   {renderDetailWithLinks(job.detail, { onOpenCluster, onInspectRawArticle })}
                   {onRescueRawArticle &&
                     job.error_code === 'noise_filtered' &&
-                    (() => {
-                      const m = String(job.detail || '').match(/RawArticle #(\d+)/);
-                      return m ? (
-                        <Button
-                          size="sm"
-                          variant="outline-primary"
-                          className="ms-2 py-0 px-2"
-                          style={{ fontSize: '0.72rem' }}
-                          onClick={() => onRescueRawArticle(Number(m[1]))}
-                          title="False positive? Reprocess bypassing the noise gate"
-                        >
-                          Rescue
-                        </Button>
-                      ) : null;
-                    })()}
+                    job.rawId !== null && (
+                      <Button
+                        size="sm"
+                        variant="outline-primary"
+                        className="ms-2 py-0 px-2"
+                        style={{ fontSize: '0.72rem' }}
+                        onClick={() => onRescueRawArticle(job.rawId, queuePriority)}
+                        title="False positive? Reprocess bypassing the noise gate"
+                      >
+                        Rescue
+                      </Button>
+                    )}
+                  {onRetryEvents &&
+                    job.status === 'failed' &&
+                    job.rawId !== null && (
+                      <Button
+                        size="sm"
+                        variant="outline-primary"
+                        className="ms-2 py-0 px-2"
+                        style={{ fontSize: '0.72rem' }}
+                        onClick={() =>
+                          onRetryEvents({ event_ids: [job.id], priority: queuePriority })
+                        }
+                        title={`Retry RawArticle #${job.rawId}`}
+                      >
+                        Retry
+                      </Button>
+                    )}
                 </td>
               </tr>
             ))}

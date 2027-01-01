@@ -49,14 +49,19 @@ export const api = {
   health: () => request('/health/'),
   getTopics: () => request('/topics/'),
   getDailyBrief: (params) => request(`/brief/${toQuery(params)}`),
-  refreshDailyBrief: () => request('/brief/refresh/', { method: 'POST' }),
+  refreshDailyBrief: (priority = 'immediate') =>
+    request('/brief/refresh/', { method: 'POST', body: JSON.stringify({ priority }) }),
   getCountryMapStats: () => request('/map/countries/'),
   getArticles: (params) => request(`/articles/${toQuery(params)}`),
   getArticle: (id) => request(`/articles/${id}/`),
   searchArticles: (q) => request(`/search/?q=${encodeURIComponent(q)}`),
   getRawArticles: (params) => request(`/raw-articles/${toQuery(params)}`),
   getRawArticle: (id) => request(`/raw-articles/${id}/`),
-  reprocessRawArticle: (id) => request(`/raw-articles/${id}/reprocess/`, { method: 'POST' }),
+  reprocessRawArticle: (id, priority = 'immediate') =>
+    request(`/raw-articles/${id}/reprocess/`, {
+      method: 'POST',
+      body: JSON.stringify({ priority }),
+    }),
   getPipelineOverview: () => request('/pipeline/'),
   getSources: (params) => request(`/sources/${toQuery(params)}`),
   discoverSource: (url) =>
@@ -72,6 +77,8 @@ export const api = {
   getSourceEvents: (id, params) => request(`/sources/${id}/events/${toQuery(params)}`),
   getSourceArticles: (id, params) => request(`/sources/${id}/articles/${toQuery(params)}`),
   getEvents: (params) => request(`/events/${toQuery(params)}`),
+  retryPipelineEvents: (payload) =>
+    request('/events/retry/', { method: 'POST', body: JSON.stringify(payload) }),
   getKeywordAnalytics: (tf = '24h') =>
     request(`/analytics/keywords/?timeframe=${encodeURIComponent(tf)}`),
   getFeedbackAnalytics: (tf = '24h') =>
@@ -86,9 +93,13 @@ export const api = {
   getConfig: () => request('/config/'),
   saveConfig: (payload) =>
     request('/config/', { method: 'POST', body: JSON.stringify(payload) }),
-  clusterAction: (clusterId, action) =>
-    request(`/clusters/${clusterId}/${action}/`, { method: 'POST' }),
-  compactClusters: () => request('/clusters/compact/', { method: 'POST' }),
+  clusterAction: (clusterId, action, payload = null) =>
+    request(`/clusters/${clusterId}/${action}/`, {
+      method: 'POST',
+      body: payload ? JSON.stringify(payload) : undefined,
+    }),
+  compactClusters: (priority = 'immediate') =>
+    request('/clusters/compact/', { method: 'POST', body: JSON.stringify({ priority }) }),
   clusterItemOp: (clusterId, rawArticleId, operation) =>
     request(`/clusters/${clusterId}/items/`, {
       method: 'POST',

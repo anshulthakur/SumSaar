@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Alert, Badge, Button, Modal, Tab, Tabs } from 'react-bootstrap';
+import { Alert, Badge, Button, Form, Modal, Tab, Tabs } from 'react-bootstrap';
 import { api } from '../api/client';
 import CachedSourceModal from './CachedSourceModal';
 import OpsAnalyticsTab from './ops/OpsAnalyticsTab';
@@ -42,6 +42,12 @@ export default function OpsConsole({
   const [eventsQuery, setEventsQuery] = useState({ page: 1, sort: 'newest', dateFrom: '', dateTo: '', q: '' });
   const [analyticsTimeframe, setAnalyticsTimeframe] = useState('24h');
   const [confirmAction, setConfirmAction] = useState(null);
+  const [confirmPriority, setConfirmPriority] = useState('immediate');
+
+  const openConfirmAction = (cfg) => {
+    setConfirmPriority(cfg?.defaultPriority || 'immediate');
+    setConfirmAction(cfg);
+  };
 
   const [liveOverview, setLiveOverview] = useState(null);
   const [liveEvents, setLiveEvents] = useState(null);
@@ -87,16 +93,12 @@ export default function OpsConsole({
     let active = true;
     const loadOps = async () => {
       try {
-        const [ov, ev, cfg] = await Promise.all([
+        const [ov, cfg] = await Promise.all([
           api.getPipelineOverview(),
-          api.getEvents(),
           api.getConfig(),
         ]);
         if (!active) return;
         setLiveOverview(ov);
-        const evList = Array.isArray(ev) ? ev : ev?.results || [];
-        setLiveEvents(evList);
-        setEventsTotal(Array.isArray(ev) ? ev.length : ev?.count || evList.length);
         if (Array.isArray(cfg?.schedules) && cfg.schedules.length > 0) {
           setBeatConfigs(
             cfg.schedules.map((s) => ({
@@ -170,29 +172,44 @@ export default function OpsConsole({
     ])
       .then(([kw, fb]) => {
         setLiveKeywords(kw?.results || []);
-        setLiveFeedback({ topics: fb?.topics || [], clusters: fb?.clusters || [] });
+        setLiveFeedback({ topics: fb?.topics || [], clusters: fb?.clusters || [], flags: fb?.flags || [] });
       })
       .catch(() => {});
   }, [apiConnected, analyticsTimeframe]);
 
   useEffect(() => {
     if (!apiConnected) return;
-    api
-      .getEvents({
-        page: eventsQuery.page,
-        page_size: 15,
-        sort: eventsQuery.sort,
-        date_from: eventsQuery.dateFrom,
-        date_to: eventsQuery.dateTo,
-        stage: eventsQuery.stage && eventsQuery.stage !== 'all' ? eventsQuery.stage : '',
-        q: eventsQuery.q,
-      })
-      .then((ev) => {
-        const list = Array.isArray(ev) ? ev : ev?.results || [];
-        setLiveEvents(list);
-        setEventsTotal(Array.isArray(ev) ? ev.length : ev?.count || list.length);
-      })
-      .catch(() => {});
+    let active = true;
+    const fetchEvents = () => {
+      api
+        .getEvents({
+          page: eventsQuery.page,
+          page_size: 15,
+          sort: eventsQuery.sort,
+          date_from: eventsQuery.dateFrom,
+          date_to: eventsQuery.dateTo,
+          stage: eventsQuery.stage && eventsQuery.stage !== 'all' ? eventsQuery.stage : '',
+          outcome: eventsQuery.outcome && eventsQuery.outcome !== 'all' ? eventsQuery.outcome : '',
+          q: eventsQuery.q,
+        })
+        .then((ev) => {
+          if (!active) return;
+          const list = Array.isArray(ev) ? ev : ev?.results || [];
+          setLiveEvents(list);
+          setEventsTotal(Array.isArray(ev) ? ev.length : ev?.count || list.length);
+        })
+        .catch(() => {});
+    };
+    fetchEvents();
+    const timer = setInterval(() => {
+      if (typeof document === 'undefined' || !document.hidden) {
+        fetchEvents();
+      }
+    }, 15000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
   }, [apiConnected, eventsQuery]);
 
   useEffect(() => {
@@ -302,7 +319,7 @@ export default function OpsConsole({
             onAddSource={onAddSource}
             onEditSource={onEditSource}
             onDeleteSource={onDeleteSource}
-            setConfirmAction={setConfirmAction}
+            setConfirmAction={openConfirmAction}
             notify={notify}
           />
         </Tab>
@@ -321,7 +338,7 @@ export default function OpsConsole({
             onSetClusterLeadImage={onSetClusterLeadImage}
             onRefreshStories={onRefreshStories}
             onInspectSource={setCachedSource}
-            setConfirmAction={setConfirmAction}
+            setConfirmAction={openConfirmAction}
             notify={notify}
           />
         </Tab>
@@ -345,16 +362,33 @@ export default function OpsConsole({
                 source_type: 'rss',
               })
             }
-            onRescueRawArticle={(rawId) => {
+            onRescueRawArticle={(rawId, priority = 'immediate') => {
               if (!apiConnected) {
-                notify(`Queued RawArticle #${rawId} (bypassing noise gate)`);
+                notify(`Queued RawArticle #${rawId} (${priority}, bypassing noise gate)`);
                 return;
               }
               api
-                .reprocessRawArticle(rawId)
-                .then(() => notify(`Queued RawArticle #${rawId} (bypassing noise gate)`))
+                .reprocessRawArticle(rawId, priority)
+                .then(() =>
+                  notify(`Queued RawArticle #${rawId} (${priority}, bypassing noise gate)`)
+                )
                 .catch(() => notify(`Failed to reprocess RawArticle #${rawId}`));
             }}
+            onRetryEvents={(payload) => {
+              if (!apiConnected) {
+                notify('Queued retry in mock mode');
+                return;
+              }
+              api
+                .retryPipelineEvents(payload)
+                .then((res) =>
+                  notify(
+                    `Queued ${res?.queued ?? 0} RawArticle(s) for retry (${res?.priority || 'immediate'})`
+                  )
+                )
+                .catch(() => notify('Failed to queue retry'));
+            }}
+            setConfirmAction={openConfirmAction}
           />
         </Tab>
 
@@ -364,7 +398,7 @@ export default function OpsConsole({
             liveFeedback={liveFeedback}
             analyticsTimeframe={analyticsTimeframe}
             setAnalyticsTimeframe={setAnalyticsTimeframe}
-            setConfirmAction={setConfirmAction}
+            setConfirmAction={openConfirmAction}
             onPruneCluster={(clusterId) => {
               onUpdateClusterStatus(clusterId, 'rejected');
               setLiveFeedback((prev) =>
@@ -437,7 +471,24 @@ export default function OpsConsole({
         <Modal.Header closeButton>
           <Modal.Title className="h5 fw-bold">{confirmAction?.title}</Modal.Title>
         </Modal.Header>
-        <Modal.Body className="small">{confirmAction?.message || confirmAction?.body}</Modal.Body>
+        <Modal.Body className="small d-flex flex-column gap-3">
+          <div>{confirmAction?.message || confirmAction?.body}</div>
+          {confirmAction?.showPriorityToggle && (
+            <Form.Group>
+              <Form.Label className="small fw-semibold mb-1">Queue Priority</Form.Label>
+              <Form.Select
+                size="sm"
+                className="sumsaar-input"
+                aria-label="Modal queue priority"
+                value={confirmPriority}
+                onChange={(e) => setConfirmPriority(e.target.value)}
+              >
+                <option value="immediate">Immediate (Jump ahead of background queue)</option>
+                <option value="normal">Normal (Append to background queue)</option>
+              </Form.Select>
+            </Form.Group>
+          )}
+        </Modal.Body>
         <Modal.Footer>
           <Button variant="outline-secondary" size="sm" onClick={() => setConfirmAction(null)}>
             Cancel
@@ -446,7 +497,7 @@ export default function OpsConsole({
             variant={confirmAction?.variant || 'danger'}
             size="sm"
             onClick={() => {
-              confirmAction?.onConfirm();
+              confirmAction?.onConfirm(confirmPriority);
               setConfirmAction(null);
             }}
           >

@@ -29,6 +29,10 @@ _THEMATIC_TOPIC_EXPANSIONS = {
         'Economy', 'Economic', 'Finance', 'Financial', 'Markets', 'Inflation',
         'GDP', 'Trade', 'Central Bank', 'Banking', 'Tariff', 'Tariffs', 'Stock',
     ],
+    'stock market': [
+        'Stock Market', 'Stocks', 'Equities', 'Sensex', 'Nifty', 'NSE', 'BSE',
+        'IPO', 'Wall Street', 'Nasdaq', 'S&P', 'Market', 'Shares',
+    ],
     'infrastructure': [
         'Infrastructure', 'Energy', 'Power', 'Grid', 'Railway', 'Railways',
         'Metro', 'Highway', 'Port', 'Airport', 'Telecom', 'Solar', 'Construction',
@@ -134,9 +138,12 @@ class SynthesizedArticleListView(generics.ListAPIView):
                 )
                 prof = UserProfile.objects.filter(user=self.request.user).first()
                 if prof and prof.interest_vector is not None:
+                    # BGE embeddings share a positive mean cone (random pairs have cos_sim ~0.55),
+                    # so a negated vector sits at distance ~1.60 from most articles; only suppress
+                    # near-antipodal matches (> 1.80) so downvotes never wipe out For You.
                     qs = qs.annotate(
                         interest_dist=CosineDistance('vector__embedding', prof.interest_vector)
-                    ).filter(Q(interest_dist__isnull=True) | Q(interest_dist__lte=1.20))
+                    ).filter(Q(interest_dist__isnull=True) | Q(interest_dist__lte=1.80))
         elif getattr(self.request.user, 'is_authenticated', False) and not topic:
             prof = UserProfile.objects.filter(user=self.request.user).first()
             if prof and prof.excluded_topics:

@@ -28,7 +28,8 @@ def fetch_articles_task(source_id=None):
 @shared_task(
     queue='llm',
     autoretry_for=(Exception,),
-    retry_backoff=True,
+    retry_backoff=30,
+    retry_backoff_max=300,
     max_retries=3,
 )
 def process_item_task(raw_article_id, bypass_noise_gate=False):
@@ -41,7 +42,8 @@ def process_item_task(raw_article_id, bypass_noise_gate=False):
 @shared_task(
     queue='llm',
     autoretry_for=(Exception,),
-    retry_backoff=True,
+    retry_backoff=30,
+    retry_backoff_max=300,
     max_retries=2,
 )
 def resynthesize_developing_clusters(cluster_id=None):

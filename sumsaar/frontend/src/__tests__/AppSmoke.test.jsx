@@ -1558,7 +1558,7 @@ describe('Section J Expanded Frontend Coverage', () => {
     expect(setEventsQuery).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByRole('button', { name: 'Rescue' }));
-    expect(onRescueRawArticle).toHaveBeenCalledWith(412);
+    expect(onRescueRawArticle).toHaveBeenCalledWith(412, 'immediate');
   });
 
   it('renders DailyBriefPage with zoom-in actions and /brief route parsing', () => {
@@ -1676,5 +1676,121 @@ describe('Section J Expanded Frontend Coverage', () => {
       target_excerpt: 'Rates rose [1].',
       reason: 'Wrong number',
     });
+  });
+
+  it('supports single-row and batch Retry in OpsJobsTab', () => {
+    const onRetryEvents = vi.fn();
+    render(
+      <OpsJobsTab
+        liveEvents={[
+          {
+            id: 91,
+            feed_id: 2,
+            stage: 'llm',
+            outcome: 'error',
+            duration_ms: 30010,
+            error_code: 'InternalServerError',
+            created_at: '2027-01-01T11:00:00Z',
+            detail: 'RawArticle #501: Error code: 502',
+          },
+          {
+            id: 92,
+            feed_id: 2,
+            stage: 'llm',
+            outcome: 'error',
+            duration_ms: 30015,
+            error_code: 'InternalServerError',
+            created_at: '2027-01-01T11:01:00Z',
+            detail: 'RawArticle #502: Error code: 502',
+          },
+        ]}
+        eventsTotal={2}
+        eventsQuery={{ q: '', stage: 'all', outcome: 'all', sort: 'newest', dateFrom: '', dateTo: '', page: 1 }}
+        setEventsQuery={vi.fn()}
+        onOpenCluster={vi.fn()}
+        onInspectRawArticle={vi.fn()}
+        onRetryEvents={onRetryEvents}
+      />
+    );
+
+    const retryButtons = screen.getAllByRole('button', { name: 'Retry' });
+    fireEvent.click(retryButtons[0]);
+    expect(onRetryEvents).toHaveBeenCalledWith({ event_ids: [91], priority: 'immediate' });
+
+    fireEvent.change(screen.getByLabelText('Queue priority'), { target: { value: 'normal' } });
+    fireEvent.click(screen.getByLabelText('Select all retryable events'));
+    fireEvent.click(screen.getByRole('button', { name: 'Retry Selected (2)' }));
+    expect(onRetryEvents).toHaveBeenCalledWith({ event_ids: [91, 92], priority: 'normal' });
+  });
+
+  it('preserves server-matched For You stories without client-side topic re-filtering', () => {
+    render(
+      <ReaderFeed
+        stories={[
+          {
+            id: 777,
+            cluster_id: 777,
+            headline: 'Sensex Gains 400 Points on Bank Rally',
+            summary: 'Domestic equities climbed.',
+            status: 'developing',
+            topics: ['Equities'],
+            sources: [{ name: 'A', url: 'https://a.example' }, { name: 'B', url: 'https://b.example' }],
+            updated_at: '2027-01-01T00:00:00Z',
+          },
+        ]}
+        availableTopics={['AI & Tech', 'Stock Market', 'Science']}
+        selectedTopic="All"
+        setSelectedTopic={vi.fn()}
+        statusFilter="all"
+        setStatusFilter={vi.fn()}
+        feedMode="following"
+        setFeedMode={vi.fn()}
+        searchQuery=""
+        followedTopics={['AI & Tech', 'Stock Market', 'Science']}
+        excludedTopics={[]}
+        onSelectStory={vi.fn()}
+        pageSize={8}
+        serverPage={1}
+        serverTotalCount={65}
+        onServerPageChange={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('Sensex Gains 400 Points on Bank Rally')).toBeInTheDocument();
+  });
+
+  it('renders suggested muted topics in ProfilePage with mute and dismiss rectification', () => {
+    const onToggleExcludeTopic = vi.fn();
+    const onDismissSuggestedMute = vi.fn();
+    render(
+      <ProfilePage
+        user={{ authenticated: true, username: 'reader', is_staff: false }}
+        apiConnected={true}
+        followedTopics={['AI & Tech']}
+        excludedTopics={[]}
+        suggestedMutedTopics={[{ topic: 'Lottery', downvotes: 2, score: 0.5 }]}
+        onToggleFollowTopic={vi.fn()}
+        onToggleExcludeTopic={onToggleExcludeTopic}
+        onDismissSuggestedMute={onDismissSuggestedMute}
+        pageSize={8}
+        onPageSizeChange={vi.fn()}
+        sortOrder="last_modified"
+        onSortOrderChange={vi.fn()}
+        theme="light"
+        onToggleTheme={vi.fn()}
+        bookmarkedStories={[]}
+        onSelectStory={vi.fn()}
+        onToggleBookmark={vi.fn()}
+        onOpenLogin={vi.fn()}
+        onLogout={vi.fn()}
+        onBack={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss Lottery' }));
+    expect(onDismissSuggestedMute).toHaveBeenCalledWith('Lottery');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Lottery' }));
+    expect(onToggleExcludeTopic).toHaveBeenCalledWith('Lottery');
   });
 });

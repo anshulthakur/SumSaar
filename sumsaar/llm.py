@@ -141,6 +141,7 @@ class LLM:
             'temperature': 0.2,
             'top_p': 0.85,
             'seed': 0,
+            'stream': True,
         }
         if self.max_tokens is not None:
             kwargs['max_tokens'] = self.max_tokens
@@ -163,25 +164,44 @@ class LLM:
             }
 
         response = self.client.chat.completions.create(**kwargs)
-        choice = response.choices[0]
-        raw_content = choice.message.content
-        if raw_content is None:
+        finish_reason = None
+        refusal = None
+        if hasattr(response, 'choices'):
+            choice = response.choices[0]
+            raw_content = choice.message.content
+            finish_reason = choice.finish_reason
             refusal = getattr(choice.message, 'refusal', None)
+        else:
+            chunks = []
+            for chunk in response:
+                if getattr(chunk, 'choices', None):
+                    ch0 = chunk.choices[0]
+                    if ch0.finish_reason:
+                        finish_reason = ch0.finish_reason
+                    delta = getattr(ch0, 'delta', None)
+                    if delta is not None:
+                        if getattr(delta, 'refusal', None):
+                            refusal = delta.refusal
+                        if getattr(delta, 'content', None):
+                            chunks.append(delta.content)
+            raw_content = ''.join(chunks) if chunks else None
+
+        if raw_content is None:
             logger.error(
                 'LLM %s returned None content (finish_reason=%s, refusal=%s)',
                 self.role_name,
-                choice.finish_reason,
+                finish_reason,
                 refusal,
             )
             raise ValueError(
-                f'LLM {self.role_name} returned empty content (finish_reason={choice.finish_reason})'
+                f'LLM {self.role_name} returned empty content (finish_reason={finish_reason})'
             )
         raw_content = self.clean_control_chars(raw_content)
         if not raw_content.strip():
             logger.error(
                 'LLM %s returned blank content (finish_reason=%s, usage=%s)',
                 self.role_name,
-                choice.finish_reason,
+                finish_reason,
                 getattr(response, 'usage', None),
             )
         if schema_model is not None:

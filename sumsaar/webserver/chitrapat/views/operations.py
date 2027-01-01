@@ -1,6 +1,7 @@
 from datetime import timedelta
 import json
 import os
+import re
 import time
 from urllib.parse import urlparse
 import urllib.request
@@ -49,15 +50,36 @@ from chitrapat.tasks import (
 from .pagination import StandardResultsPagination, apply_date_and_sort
 
 
+def _resolve_task_priority(request, default_mode: str = 'immediate') -> tuple[str, int]:
+    """Map 'immediate'/'normal' queue mode to Redis priority (0=highest, 9=background)."""
+    raw = ''
+    if request is not None:
+        raw = str(
+            (request.data.get('priority') if hasattr(request, 'data') and isinstance(request.data, dict) else '')
+            or request.query_params.get('priority')
+            or ''
+        ).strip().lower()
+    mode = raw or default_mode
+    if mode in ('normal', 'background', '9', 'low'):
+        return 'normal', 9
+    return 'immediate', 0
+
+
+def _enqueue_task(task, *args, request=None, default_mode: str = 'immediate', **kwargs) -> str:
+    mode, priority = _resolve_task_priority(request, default_mode=default_mode)
+    task.apply_async(args=args, kwargs=kwargs, priority=priority)
+    return mode
+
+
 class FetchArticlesView(APIView):
     """Trigger on-demand RSS/source ingestion task."""
 
     permission_classes = [permissions.IsAdminUser]
 
     def post(self, request):
-        fetch_articles_task.delay()
+        mode = _enqueue_task(fetch_articles_task, request=request)
         return Response(
-            {'status': 'ok', 'message': 'Article fetch initiated.'},
+            {'status': 'ok', 'priority': mode, 'message': 'Article fetch initiated.'},
             status=status.HTTP_202_ACCEPTED,
         )
 
@@ -170,7 +192,10 @@ class PipelineOverviewView(APIView):
                 if broker:
                     client = redis.from_url(broker, socket_connect_timeout=0.5, socket_timeout=0.5)
                     for q in queues:
-                        q['pending'] = int(client.llen(q['name']) or 0)
+                        q['pending'] = sum(
+                            int(client.llen(k) or 0)
+                            for k in (q['name'], f"{q['name']}:3", f"{q['name']}:6", f"{q['name']}:9")
+                        )
                 insp = celery_app.control.inspect(timeout=0.3)
                 active_queues = insp.active_queues() or {}
                 for _worker_name, q_list in active_queues.items():
@@ -254,9 +279,9 @@ class DataSourceFetchView(APIView):
 
     def post(self, request, pk):
         source = get_object_or_404(DataSource, pk=pk)
-        fetch_articles_task.delay(source_id=source.id)
+        mode = _enqueue_task(fetch_articles_task, request=request, source_id=source.id)
         return Response(
-            {'status': 'ok', 'message': f'Queued fetch for {source.name}.'},
+            {'status': 'ok', 'priority': mode, 'message': f'Queued fetch for {source.name}.'},
             status=status.HTTP_202_ACCEPTED,
         )
 
@@ -293,7 +318,7 @@ class DataSourceBulkActionView(APIView):
         if action == 'fetch':
             count = 0
             for src in sources:
-                fetch_articles_task.delay(source_id=src.id)
+                _enqueue_task(fetch_articles_task, request=request, source_id=src.id)
                 count += 1
             return Response(
                 {'status': 'ok', 'queued': count},
@@ -356,6 +381,9 @@ class PipelineEventListView(generics.ListAPIView):
         stage = (self.request.query_params.get('stage') or '').strip().lower()
         if stage and stage != 'all':
             qs = qs.filter(stage=stage)
+        outcome = (self.request.query_params.get('outcome') or '').strip().lower()
+        if outcome and outcome != 'all':
+            qs = qs.filter(outcome=outcome)
         q = (self.request.query_params.get('q') or '').strip()
         if q:
             num_str = q.lstrip('#').strip()
@@ -393,9 +421,11 @@ class ClusterActionView(APIView):
                 ArticleVector.objects.filter(article__cluster=cluster).delete()
             return Response({'id': cluster.id, 'status': cluster.status})
         if action == 'resynthesize':
-            resynthesize_developing_clusters.delay(cluster_id=cluster.id)
+            mode = _enqueue_task(
+                resynthesize_developing_clusters, request=request, cluster_id=cluster.id
+            )
             return Response(
-                {'status': 'ok', 'message': f'Re-synthesis queued for cluster #{cluster.id}.'},
+                {'status': 'ok', 'priority': mode, 'message': f'Re-synthesis queued for cluster #{cluster.id}.'},
                 status=status.HTTP_202_ACCEPTED,
             )
         return Response({'detail': 'Unknown action.'}, status=status.HTTP_400_BAD_REQUEST)
@@ -515,9 +545,9 @@ class ClusterCompactView(APIView):
     permission_classes = [permissions.IsAdminUser]
 
     def post(self, request):
-        compact_developing_clusters.delay()
+        mode = _enqueue_task(compact_developing_clusters, request=request)
         return Response(
-            {'status': 'ok', 'message': 'Cluster compaction queued.'},
+            {'status': 'ok', 'priority': mode, 'message': 'Cluster compaction queued.'},
             status=status.HTTP_202_ACCEPTED,
         )
 
@@ -780,8 +810,12 @@ class RawArticleReprocessView(APIView):
         raw_article = get_object_or_404(RawArticle, pk=pk)
         from chitrapat.tasks import process_item_task
 
-        process_item_task.delay(raw_article.id, bypass_noise_gate=True)
-        return Response({'queued': True, 'raw_article_id': raw_article.id, 'bypass_noise_gate': True})
+        mode = _enqueue_task(
+            process_item_task, raw_article.id, request=request, bypass_noise_gate=True
+        )
+        return Response(
+            {'queued': True, 'raw_article_id': raw_article.id, 'bypass_noise_gate': True, 'priority': mode}
+        )
 
 
 class DailyBriefRefreshView(APIView):
@@ -792,5 +826,59 @@ class DailyBriefRefreshView(APIView):
     def post(self, request):
         from chitrapat.tasks import generate_daily_brief_task
 
-        generate_daily_brief_task.delay()
-        return Response({'queued': True})
+        mode = _enqueue_task(generate_daily_brief_task, request=request)
+        return Response({'queued': True, 'priority': mode})
+
+
+class PipelineEventRetryView(APIView):
+    """Re-queue failed/selected PipelineEvent RawArticles (single, batch, or 48h unsynthesized)."""
+
+    permission_classes = [permissions.IsAdminUser]
+
+    def post(self, request):
+        from chitrapat.tasks import process_item_task
+
+        mode = str(request.data.get('mode') or '').strip().lower()
+        event_ids = request.data.get('event_ids') or []
+        raw_ids: list[int] = []
+        seen: set[int] = set()
+
+        if mode == 'unsynthesized_48h':
+            since = timezone.now() - timedelta(hours=48)
+            all_sources = {
+                s
+                for srcs in SynthesizedArticle.objects.values_list('sources', flat=True)
+                for s in (srcs or [])
+            }
+            dropped_ids: set[int] = set()
+            for det in PipelineEvent.objects.filter(
+                created_at__gte=since, outcome='dropped'
+            ).values_list('detail', flat=True):
+                m = re.search(r'RawArticle #(\d+)', det or '')
+                if m:
+                    dropped_ids.add(int(m.group(1)))
+            for r in RawArticle.objects.filter(fetched_at__gte=since).order_by('id'):
+                if r.url not in all_sources and r.id not in dropped_ids and r.id not in seen:
+                    seen.add(r.id)
+                    raw_ids.append(r.id)
+        else:
+            if not isinstance(event_ids, list) or not event_ids:
+                return Response(
+                    {'detail': 'Provide event_ids or mode="unsynthesized_48h".'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            for ev in PipelineEvent.objects.filter(pk__in=event_ids):
+                m = re.search(r'RawArticle #(\d+)', ev.detail or '')
+                if m:
+                    rid = int(m.group(1))
+                    if rid not in seen:
+                        seen.add(rid)
+                        raw_ids.append(rid)
+
+        default_mode = 'normal' if mode == 'unsynthesized_48h' else 'immediate'
+        chosen_mode = default_mode
+        for rid in raw_ids:
+            chosen_mode = _enqueue_task(
+                process_item_task, rid, request=request, default_mode=default_mode
+            )
+        return Response({'queued': len(raw_ids), 'raw_article_ids': raw_ids, 'priority': chosen_mode})

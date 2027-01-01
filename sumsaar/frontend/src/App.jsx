@@ -103,6 +103,9 @@ export default function App() {
 
   const [followedTopics, setFollowedTopics] = useState(['AI & Tech', 'Infrastructure']);
   const [excludedTopics, setExcludedTopics] = useState([]);
+  const [suggestedMutedTopics, setSuggestedMutedTopics] = useState([]);
+  const [dismissedMutedTopics, setDismissedMutedTopics] = useState([]);
+  const [prefsVersion, setPrefsVersion] = useState(0);
   const [showPrefs, setShowPrefs] = useState(false);
   const [topTopicsCount, setTopTopicsCount] = useState(12);
   const [pageSize, setPageSize] = useState(readPageSizeCookie);
@@ -213,6 +216,8 @@ export default function App() {
     if (!prefs) return;
     setFollowedTopics(prefs.followed_topics || []);
     setExcludedTopics(prefs.excluded_topics || []);
+    setSuggestedMutedTopics(prefs.suggested_muted_topics || []);
+    setDismissedMutedTopics(prefs.ui_preferences?.dismissed_muted_topics || []);
     if (prefs.home_country) {
       setHomeCountry(prefs.home_country);
       writeHomeCountryCookie(prefs.home_country);
@@ -363,6 +368,7 @@ export default function App() {
       sortOrder === 'last_modified' &&
       wireMode === 'multi' &&
       feedMode !== 'following' &&
+      excludedTopics.length === 0 &&
       !dateFrom &&
       !dateTo &&
       serverPage === 1
@@ -410,7 +416,7 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [selectedTopic, statusFilter, sortOrder, wireMode, feedMode, followedTopics, dateFrom, dateTo, serverPage, pageSize, apiConnected]);
+  }, [selectedTopic, statusFilter, sortOrder, wireMode, feedMode, followedTopics, excludedTopics, prefsVersion, dateFrom, dateTo, serverPage, pageSize, apiConnected]);
 
   const toggleTheme = () => {
     const next = theme === 'dark' ? 'light' : 'dark';
@@ -617,25 +623,51 @@ export default function App() {
     }
   };
 
+  const handleDismissSuggestedMute = (topic) => {
+    const nextDismissed = Array.from(new Set([...dismissedMutedTopics, topic]));
+    setDismissedMutedTopics(nextDismissed);
+    setSuggestedMutedTopics((prev) =>
+      prev.filter((item) => (typeof item === 'string' ? item : item.topic) !== topic)
+    );
+    if (apiConnected && isSignedIn) {
+      api.savePreferences({ ui_preferences: { dismissed_muted_topics: nextDismissed } }).catch(() => {});
+    }
+  };
+
   const toggleTopicList = (topic, list, setList, otherList, setOtherList, isFollowAction) => {
     const prevList = list;
     const prevOther = otherList;
-    const nextList = list.includes(topic) ? list.filter((t) => t !== topic) : [...list, topic];
+    const isRemoving = list.includes(topic);
+    const nextList = isRemoving ? list.filter((t) => t !== topic) : [...list, topic];
     const nextOther =
-      !list.includes(topic) && otherList.includes(topic)
+      !isRemoving && otherList.includes(topic)
         ? otherList.filter((t) => t !== topic)
         : otherList;
     setList(nextList);
     if (nextOther !== otherList) setOtherList(nextOther);
+    if (!isFollowAction && !isRemoving) {
+      setSuggestedMutedTopics((prev) =>
+        prev.filter((item) => (typeof item === 'string' ? item : item.topic) !== topic)
+      );
+    }
+    if (feedMode === 'following') setServerPage(1);
     if (apiConnected && isSignedIn) {
       const payload = isFollowAction
         ? { followed_topics: nextList, excluded_topics: nextOther }
         : { excluded_topics: nextList, followed_topics: nextOther };
-      api.savePreferences(payload).catch(() => {
-        setList(prevList);
-        setOtherList(prevOther);
-        setAppError('Failed to save topic preferences.');
-      });
+      if (!isFollowAction && isRemoving) {
+        const nextDismissed = Array.from(new Set([...dismissedMutedTopics, topic]));
+        setDismissedMutedTopics(nextDismissed);
+        payload.ui_preferences = { dismissed_muted_topics: nextDismissed };
+      }
+      api
+        .savePreferences(payload)
+        .then(() => setPrefsVersion((v) => v + 1))
+        .catch(() => {
+          setList(prevList);
+          setOtherList(prevOther);
+          setAppError('Failed to save topic preferences.');
+        });
     }
   };
 
@@ -890,6 +922,8 @@ export default function App() {
             apiConnected={apiConnected}
             followedTopics={followedTopics}
             excludedTopics={excludedTopics}
+            suggestedMutedTopics={suggestedMutedTopics}
+            onDismissSuggestedMute={handleDismissSuggestedMute}
             onToggleFollowTopic={(topic) =>
               toggleTopicList(
                 topic,

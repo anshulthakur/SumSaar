@@ -155,6 +155,13 @@ CELERY_ACCEPT_CONTENT = ['json']
 CELERY_TASK_SERIALIZER = 'json'
 CELERY_RESULT_SERIALIZER = 'json'
 CELERY_TASK_DEFAULT_QUEUE = 'ingestion'
+CELERY_TASK_DEFAULT_PRIORITY = 9
+CELERY_WORKER_PREFETCH_MULTIPLIER = 1
+CELERY_BROKER_TRANSPORT_OPTIONS = {
+    'priority_steps': [0, 3, 6, 9],
+    'sep': ':',
+    'queue_order_strategy': 'priority',
+}
 CELERY_TASK_SEND_SENT_EVENT = True
 CELERY_TASK_ROUTES = {
     'chitrapat.tasks.fetch_articles_task': {'queue': 'ingestion'},
@@ -162,6 +169,7 @@ CELERY_TASK_ROUTES = {
     'chitrapat.tasks.process_item_task': {'queue': 'llm'},
     'chitrapat.tasks.resynthesize_developing_clusters': {'queue': 'llm'},
     'chitrapat.tasks.compact_developing_clusters': {'queue': 'llm'},
+    'chitrapat.tasks.generate_daily_brief_task': {'queue': 'llm'},
 }
 
 CORS_ALLOW_CREDENTIALS = True

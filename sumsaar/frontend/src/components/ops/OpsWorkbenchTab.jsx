@@ -118,10 +118,14 @@ export default function OpsWorkbenchTab({
                 'Scan developing clusters for semantic overlaps, re-synthesize from primary RawArticles, and mark absorbed duplicates as merged?',
               variant: 'primary',
               confirmLabel: 'Compact Clusters',
-              onConfirm: () => {
+              showPriorityToggle: true,
+              defaultPriority: 'immediate',
+              onConfirm: (priority = 'immediate') => {
                 api
-                  .compactClusters()
-                  .then(() => notify('Queued developing cluster compaction on LLM worker'))
+                  .compactClusters(priority)
+                  .then(() =>
+                    notify(`Queued developing cluster compaction (${priority}) on LLM worker`)
+                  )
                   .catch(() => notify('Failed to queue cluster compaction'));
               },
             })
@@ -274,21 +278,38 @@ export default function OpsWorkbenchTab({
                       size="sm"
                       variant="outline-primary"
                       onClick={() => {
-                        if (apiConnected) {
-                          api
-                            .clusterAction(selectedStory.cluster_id, 'resynthesize')
-                            .then(() =>
-                              notify(
-                                `Dispatched re-synthesis for Cluster #${selectedStory.cluster_id}`
+                        const run = (priority = 'immediate') => {
+                          if (apiConnected) {
+                            api
+                              .clusterAction(selectedStory.cluster_id, 'resynthesize', { priority })
+                              .then(() =>
+                                notify(
+                                  `Dispatched re-synthesis (${priority}) for Cluster #${selectedStory.cluster_id}`
+                                )
                               )
-                            )
-                            .catch(() =>
-                              notify(
-                                `Failed to dispatch re-synthesis for Cluster #${selectedStory.cluster_id}`
-                              )
+                              .catch(() =>
+                                notify(
+                                  `Failed to dispatch re-synthesis for Cluster #${selectedStory.cluster_id}`
+                                )
+                              );
+                          } else {
+                            notify(
+                              `Dispatched re-synthesis (${priority}) for Cluster #${selectedStory.cluster_id}`
                             );
+                          }
+                        };
+                        if (setConfirmAction) {
+                          setConfirmAction({
+                            title: 'Re-synthesize Story Cluster',
+                            message: `Re-run full primary-source synthesis for Cluster #${selectedStory.cluster_id} ("${selectedStory.headline}")?`,
+                            variant: 'primary',
+                            confirmLabel: 'Re-synthesize',
+                            showPriorityToggle: true,
+                            defaultPriority: 'immediate',
+                            onConfirm: run,
+                          });
                         } else {
-                          notify(`Dispatched re-synthesis for Cluster #${selectedStory.cluster_id}`);
+                          run('immediate');
                         }
                       }}
                     >

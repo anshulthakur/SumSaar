@@ -119,55 +119,57 @@ export default function ReaderFeed({
     visibleTopics = [selectedTopic, ...visibleTopics];
   }
 
-  const filtered = useMemo(
-    () =>
-      stories
-        .filter((s) => {
-          if (excludedTopics.some((t) => storyMatchesTopic(s, t))) return false;
-          if (selectedTopic !== 'All' && !storyMatchesTopic(s, selectedTopic)) return false;
-          if (statusFilter !== 'all' && s.status !== statusFilter) return false;
-          if (wireMode === 'multi' && (s.sources?.length || 0) < 2) return false;
-          if (wireMode === 'wires' && (s.sources?.length || 0) !== 1) return false;
-          if (
-            feedMode === 'following' &&
-            !s.following &&
-            !followedTopics.some((t) => storyMatchesTopic(s, t))
-          ) {
-            return false;
-          }
-          if (dateFrom && s.updated_iso && s.updated_iso.slice(0, 10) < dateFrom) return false;
-          if (dateTo && s.updated_iso && s.updated_iso.slice(0, 10) > dateTo) return false;
-          if (searchQuery.trim()) {
-            const q = searchQuery.toLowerCase();
-            const hay = `${s.headline} ${s.summary} ${s.topics.join(' ')}`.toLowerCase();
-            return hay.includes(q);
-          }
-          return true;
-        })
-        .sort((a, b) => {
-          if (sortOrder === 'last_modified') {
-            return new Date(b.updated_iso || 0).getTime() - new Date(a.updated_iso || 0).getTime();
-          }
-          if (sortOrder === 'oldest') return (a.id || 0) - (b.id || 0);
-          if (sortOrder === 'sources') return (b.sources?.length || 0) - (a.sources?.length || 0);
-          return (b.id || 0) - (a.id || 0);
-        }),
-    [
-      stories,
-      excludedTopics,
-      selectedTopic,
-      statusFilter,
-      wireMode,
-      feedMode,
-      followedTopics,
-      dateFrom,
-      dateTo,
-      searchQuery,
-      sortOrder,
-    ]
-  );
-
   const isServerPaginated = Boolean(onServerPageChange && serverTotalCount > 0 && !searchQuery.trim());
+
+  const filtered = useMemo(() => {
+    if (isServerPaginated) {
+      return stories;
+    }
+    return stories
+      .filter((s) => {
+        if (excludedTopics.some((t) => storyMatchesTopic(s, t))) return false;
+        if (selectedTopic !== 'All' && !storyMatchesTopic(s, selectedTopic)) return false;
+        if (statusFilter !== 'all' && s.status !== statusFilter) return false;
+        if (wireMode === 'multi' && (s.sources?.length || 0) < 2) return false;
+        if (wireMode === 'wires' && (s.sources?.length || 0) !== 1) return false;
+        if (
+          feedMode === 'following' &&
+          !s.following &&
+          !followedTopics.some((t) => storyMatchesTopic(s, t))
+        ) {
+          return false;
+        }
+        if (dateFrom && s.updated_iso && s.updated_iso.slice(0, 10) < dateFrom) return false;
+        if (dateTo && s.updated_iso && s.updated_iso.slice(0, 10) > dateTo) return false;
+        if (searchQuery.trim()) {
+          const q = searchQuery.toLowerCase();
+          const hay = `${s.headline} ${s.summary} ${s.topics.join(' ')}`.toLowerCase();
+          return hay.includes(q);
+        }
+        return true;
+      })
+      .sort((a, b) => {
+        if (sortOrder === 'last_modified') {
+          return new Date(b.updated_iso || 0).getTime() - new Date(a.updated_iso || 0).getTime();
+        }
+        if (sortOrder === 'oldest') return (a.id || 0) - (b.id || 0);
+        if (sortOrder === 'sources') return (b.sources?.length || 0) - (a.sources?.length || 0);
+        return (b.id || 0) - (a.id || 0);
+      });
+  }, [
+    isServerPaginated,
+    stories,
+    excludedTopics,
+    selectedTopic,
+    statusFilter,
+    wireMode,
+    feedMode,
+    followedTopics,
+    dateFrom,
+    dateTo,
+    searchQuery,
+    sortOrder,
+  ]);
   const totalCount = isServerPaginated ? serverTotalCount : filtered.length;
   const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
   const safePage = Math.min(isServerPaginated ? serverPage : currentPage, totalPages);
